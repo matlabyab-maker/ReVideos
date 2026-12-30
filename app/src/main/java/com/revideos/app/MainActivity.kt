@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
         val topScroll = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
         val topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
         topBar.addView(toolButton("Import\nVideos", 76, 72) { pickVideos.launch(arrayOf("video/*")) })
-        topBar.addView(toolButton("Export\nVideos", 76, 72) { showExportMode() })
+        topBar.addView(toolButton("Save /\nExport", 76, 72) { showExportMode() })
         topBar.addView(toolButton("Delete", 86, 72, red = true) { deleteSelectedSegments() })
         topBar.addView(toolButton("On Video\nText", 76, 72) { comingSoon("Text on video") })
         topBar.addView(toolButton("Make By\nNoise\nBlur • Sharpen", 76, 72) { comingSoon("Image effects") })
@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
         leftColB.addView(toolButton("Forward\nPlay", 58, 54) { player?.seekTo((player?.currentPosition ?: 0L) + 5000L) })
         leftColB.addView(toolButton("Back\nPlay", 58, 54) { player?.seekTo(((player?.currentPosition ?: 0L) - 5000L).coerceAtLeast(0L)) })
         leftColB.addView(toolButton("Next\nSlide", 58, 54) { adapter.moveSelectionCursor(1) })
-        leftColB.addView(toolButton("Video\nInfo", 58, 54) { showVideoInfo() })
+        leftColB.addView(toolButton("Video Info", 58, 54) { showVideoInfo() })
         leftControls.addView(leftColA); leftControls.addView(leftColB)
         previewArea.addView(leftControls, LinearLayout.LayoutParams(dp(116), -1))
 
@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
         storyboardBar.addView(toolButton("Search\nBy Photo", 72, 60) { comingSoon("Search by photo") }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Columns\n5", 72, 60) { showColumnsMenu() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Time\nLines", 72, 60) { showTimeSplitDialog() }, LinearLayout.LayoutParams(0, dp(60), 1f))
+        storyboardBar.addView(toolButton("Range\nSelect", 72, 60) { adapter.armRangeSelection(); toast("Tap the first slide, then the last slide of the range") }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Select\nAll", 72, 60) { adapter.selectAll() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Inverse\nSelected", 72, 60) { adapter.invertSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Unselect\nAll", 72, 60) { adapter.clearSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
@@ -164,7 +165,7 @@ class MainActivity : ComponentActivity() {
                     shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                     cornerRadius = dp(8).toFloat()
                     setColor(0xFFFFC21A.toInt())
-                    setSize(dp(7), dp(54))
+                    setSize(dp(14), dp(86))
                 })
                 setVerticalScrollbarTrackDrawable(android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.RECTANGLE
@@ -256,10 +257,11 @@ class MainActivity : ComponentActivity() {
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.clearFilter(); adapter.notifyDataSetChanged(); updateEmptyState()
         val workItems = segments.filter { it.videoIndex >= 0 }
-        val third = (workItems.size + 2) / 3
         for (worker in 0 until 3) {
-            val from = worker * third
-            val to = minOf(workItems.size, from + third)
+            // Divide the storyboard into three contiguous ranges whose sizes
+            // differ by at most one item, then process all ranges concurrently.
+            val from = worker * workItems.size / 3
+            val to = (worker + 1) * workItems.size / 3
             if (from >= to) continue
             thumbJobs += thumbExecutor.submit {
                 for (segment in workItems.subList(from, to)) {
@@ -482,7 +484,7 @@ class MainActivity : ComponentActivity() {
 private class StoryboardAdapter(private val items: MutableList<StorySegment>) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
     private val selected = linkedSetOf<Long>()
     private var rangeAnchorId: Long? = null
-    private var rangePending = false
+    private var rangeSelectionArmed = false
     private var filteredVideoIndex: Int? = null
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
 
@@ -522,24 +524,36 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
 
     private fun handleTap(segment: StorySegment, position: Int, visible: List<StorySegment>) {
         if (segment.videoIndex < 0) return
-        if (segment.id in selected) {
-            selected.remove(segment.id); rangeAnchorId = null; rangePending = false
-        } else if (rangePending && rangeAnchorId != null) {
-            val anchor = visible.indexOfFirst { it.id == rangeAnchorId }
-            if (anchor >= 0) for (i in minOf(anchor, position)..maxOf(anchor, position)) visible.getOrNull(i)?.takeIf { it.videoIndex >= 0 }?.let { selected.add(it.id) }
-            else selected.add(segment.id)
-            rangeAnchorId = null; rangePending = false
+
+        // Explicit two-tap range selection. Normal taps toggle immediately.
+        if (rangeSelectionArmed) {
+            val anchor = rangeAnchorId?.let { id -> visible.indexOfFirst { it.id == id } } ?: -1
+            if (anchor < 0) {
+                rangeAnchorId = segment.id
+                selected.add(segment.id)
+            } else {
+                for (i in minOf(anchor, position)..maxOf(anchor, position)) {
+                    visible.getOrNull(i)?.takeIf { it.videoIndex >= 0 }?.let { selected.add(it.id) }
+                }
+                rangeAnchorId = null
+                rangeSelectionArmed = false
+            }
         } else {
-            selected.add(segment.id); rangeAnchorId = segment.id; rangePending = true
+            if (!selected.add(segment.id)) selected.remove(segment.id)
         }
         notifyDataSetChanged()
     }
 
+    fun armRangeSelection() {
+        rangeAnchorId = null
+        rangeSelectionArmed = true
+    }
+
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
-    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; rangeAnchorId = null; rangePending = false; notifyDataSetChanged() }
-    fun clearSelection() { selected.clear(); rangeAnchorId = null; rangePending = false; notifyDataSetChanged() }
-    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; rangeAnchorId = null; rangePending = false; notifyDataSetChanged() }
+    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
+    fun clearSelection() { selected.clear(); rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
+    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
     fun clearFilter() { filteredVideoIndex = null }
     private var cursorId: Long? = null
     fun moveSelectionCursor(direction: Int) {
