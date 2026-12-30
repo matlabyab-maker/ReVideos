@@ -1,12 +1,15 @@
 package com.revideos.app
 
 import android.net.Uri
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -18,6 +21,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executors
 
 data class VideoEntry(val uri: Uri, val name: String)
 
@@ -28,6 +34,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var emptyLabel: TextView
     private lateinit var adapter: VideoAdapter
     private val videos = mutableListOf<VideoEntry>()
+    // Three independent workers decode storyboard preview frames concurrently.
+    private val storyboardProcessors = Executors.newFixedThreadPool(3)
     private var selectedIndex = -1
 
     private val pickVideos = registerForActivityResult(
@@ -56,7 +64,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildInterface()
-        adapter = VideoAdapter(videos, { index -> playAt(index) }, { index ->
+        adapter = VideoAdapter(this, videos, storyboardProcessors, { index -> playAt(index) }, { index ->
             removeVideo(index)
         })
         grid.adapter = adapter
@@ -132,6 +140,8 @@ class MainActivity : ComponentActivity() {
         grid = RecyclerView(this).apply {
             layoutManager = GridLayoutManager(this@MainActivity, 5)
             setBackgroundColor(0xFF101D36.toInt())
+            setPadding(0, 0, 0, 0)
+            clipToPadding = true
             itemAnimator = null
             overScrollMode = View.OVER_SCROLL_NEVER
         }
@@ -266,17 +276,24 @@ class MainActivity : ComponentActivity() {
         playerView.player = null
         player?.release()
         player = null
+        storyboardProcessors.shutdownNow()
         super.onDestroy()
     }
 }
 
 private class VideoAdapter(
+    private val context: android.content.Context,
     private val items: List<VideoEntry>,
+    private val processors: java.util.concurrent.ExecutorService,
     private val onClick: (Int) -> Unit,
     private val onDelete: (Int) -> Unit
 ) : RecyclerView.Adapter<VideoAdapter.VideoHolder>() {
     private val selected = linkedSetOf<Int>()
     private var playingIndex = -1
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val thumbnailCache = object : android.util.LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
 
     class VideoHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
 
@@ -285,27 +302,87 @@ private class VideoAdapter(
             layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 (parent.resources.displayMetrics.density * 92).toInt()
-            ).also { it.setMargins(1, 1, 1, 1) }
+            )
+            setPadding(0, 0, 0, 0)
             setBackgroundColor(0xFF20395F.toInt())
         }
         return VideoHolder(frame)
     }
 
     override fun onBindViewHolder(holder: VideoHolder, position: Int) {
-        val context = holder.frame.context
+        val entry = items[position]
+        val key = entry.uri.toString()
         holder.frame.removeAllViews()
+        holder.frame.setPadding(0, 0, 0, 0)
         holder.frame.setBackgroundColor(
             if (position == playingIndex) 0xFF345B87.toInt()
             else if (selected.contains(position)) 0xFF526C8D.toInt()
             else 0xFF1A2D4B.toInt()
         )
-        val play = TextView(context).apply {
-            text = "▶"
-            textSize = 35f
-            gravity = Gravity.CENTER
-            setTextColor(0xFF9CBDE8.toInt())
+
+        val thumbnail = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setBackgroundColor(0xFF1A2D4B.toInt())
+            tag = key
         }
-        holder.frame.addView(play, FrameLayout.LayoutParams(-1, -1))
+        holder.frame.addView(thumbnail, FrameLayout.LayoutParams(-1, -1))
+
+        val cached = thumbnailCache.get(key)
+        if (cached != null) {
+            thumbnail.setImageBitmap(cached)
+        } else {
+            // Keep a visible placeholder while one of the three workers extracts a frame.
+            val placeholder = TextView(context).apply {
+                text = "▶"
+                textSize = 35f
+                gravity = Gravity.CENTER
+                setTextColor(0xFF9CBDE8.toInt())
+                setBackgroundColor(0xFF1A2D4B.toInt())
+            }
+            holder.frame.addView(placeholder, FrameLayout.LayoutParams(-1, -1))
+            processors.execute {
+                var bitmap: Bitmap? = null
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, entry.uri)
+                    val durationMs = retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION
+                    )?.toLongOrNull() ?: 0L
+                    val timeUs = (durationMs.coerceAtLeast(0L) * 500L)
+                    val fullFrame = retriever.getFrameAtTime(
+                        timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                    if (fullFrame != null) {
+                        val scaledWidth = 320
+                        val scaledHeight = (fullFrame.height.toFloat() *
+                            scaledWidth / fullFrame.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
+                        bitmap = Bitmap.createScaledBitmap(
+                            fullFrame, scaledWidth, scaledHeight, true
+                        )
+                        if (bitmap !== fullFrame) fullFrame.recycle()
+                    }
+                } catch (_: Exception) {
+                    // A missing/unsupported URI keeps its play placeholder.
+                } finally {
+                    try { retriever.release() } catch (_: Exception) {}
+                }
+                val decoded = bitmap
+                if (decoded != null) {
+                    thumbnailCache.put(key, decoded)
+                    mainHandler.post {
+                        if (thumbnail.tag == key) {
+                            thumbnail.setImageBitmap(decoded)
+                            // The placeholder is the next child only while no bitmap was available.
+                            if (holder.frame.childCount > 1 &&
+                                holder.frame.getChildAt(1) is TextView) {
+                                holder.frame.removeViewAt(1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         val number = TextView(context).apply {
             text = "${position + 1}"
             textSize = 10f
@@ -330,27 +407,34 @@ private class VideoAdapter(
                 Gravity.TOP or Gravity.END
             ))
         }
-        holder.frame.setOnClickListener { onClick(position) }
+        holder.frame.setOnClickListener { onClick(holder.bindingAdapterPosition) }
         holder.frame.setOnLongClickListener {
-            if (!selected.add(position)) selected.remove(position)
-            notifyItemChanged(position)
+            val current = holder.bindingAdapterPosition
+            if (current != RecyclerView.NO_POSITION) {
+                if (!selected.add(current)) selected.remove(current)
+                notifyItemChanged(current)
+            }
             true
         }
     }
 
     override fun getItemCount(): Int = items.size
+
     fun setPlaying(index: Int) {
         val old = playingIndex
         playingIndex = index
         if (old >= 0) notifyItemChanged(old)
         if (index >= 0) notifyItemChanged(index)
     }
+
     fun selectedPositions(): Set<Int> = selected.toSet()
+
     fun clearSelection() {
         val old = selected.toList()
         selected.clear()
         old.forEach { if (it in items.indices) notifyItemChanged(it) }
     }
+
     fun selectAll() {
         selected.clear()
         items.indices.forEach { selected.add(it) }
