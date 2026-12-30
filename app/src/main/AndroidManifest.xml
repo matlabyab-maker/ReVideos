@@ -2,6 +2,7 @@
     <application
         android:allowBackup="true"
         android:label="ReVideos"
+        android:icon="@drawable/revideos_icon"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
         <activity

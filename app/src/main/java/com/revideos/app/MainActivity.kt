@@ -2,6 +2,10 @@ package com.revideos.app
 
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaMuxer
+import android.media.MediaCodec
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
@@ -24,6 +28,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.io.File
 import kotlin.math.max
 
 private data class VideoEntry(val uri: Uri, val name: String, val durationMs: Long)
@@ -49,10 +54,16 @@ class MainActivity : ComponentActivity() {
     private var nextSegmentId = 1L
     private var activeVideoIndex = -1
     private var selectedExportMode = ExportMode.COPY
+    private val exportExecutor = Executors.newSingleThreadExecutor()
+    private var pendingExportSegments: List<StorySegment> = emptyList()
     private var storyboardColumns = 5
     private val normalStoryboardSlots = 120
 
     private enum class ExportMode { COPY, REENCODE }
+
+    private val createExportFile = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        if (uri != null) startStreamCopyExport(uri)
+    }
 
     private val pickVideos = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
@@ -74,7 +85,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildInterface()
-        adapter = StoryboardAdapter(segments, onTap = { segment -> if (segment.videoIndex >= 0) playSegment(segment) })
+        adapter = StoryboardAdapter(segments)
         grid.adapter = adapter
         restoreNormalStoryboardSlots()
         updateEmptyState()
@@ -99,6 +110,20 @@ class MainActivity : ComponentActivity() {
         page.addView(topScroll, LinearLayout.LayoutParams(-1, dp(72)))
 
         val previewArea = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(0xFF05080D.toInt()) }
+        val leftControls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
+        val leftColA = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val leftColB = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        leftColA.addView(toolButton("REST", 58, 54) { player?.seekTo(0) })
+        leftColA.addView(toolButton("Repeat\nA To B", 58, 54) { comingSoon("Repeat A to B") })
+        leftColA.addView(toolButton("Next\nVideo", 58, 54) { if (videos.isNotEmpty()) playVideo(((activeVideoIndex + 1).coerceAtLeast(0)) % videos.size, 0L) })
+        leftColA.addView(toolButton("Cover\nFrame", 58, 54) { comingSoon("Cover Frame") })
+        leftColB.addView(toolButton("Forward\nPlay", 58, 54) { player?.seekTo((player?.currentPosition ?: 0L) + 5000L) })
+        leftColB.addView(toolButton("Back\nPlay", 58, 54) { player?.seekTo(((player?.currentPosition ?: 0L) - 5000L).coerceAtLeast(0L)) })
+        leftColB.addView(toolButton("Next\nSlide", 58, 54) { adapter.moveSelectionCursor(1) })
+        leftColB.addView(toolButton("Video\nInfo", 58, 54) { showVideoInfo() })
+        leftControls.addView(leftColA); leftControls.addView(leftColB)
+        previewArea.addView(leftControls, LinearLayout.LayoutParams(dp(116), -1))
+
         val previewFrame = FrameLayout(this).apply { setBackgroundColor(0xFF05080D.toInt()) }
         playerView = PlayerView(this).apply { useController = true; setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING); setBackgroundColor(0xFF05080D.toInt()) }
         previewFrame.addView(playerView, FrameLayout.LayoutParams(-1, -1))
@@ -107,11 +132,11 @@ class MainActivity : ComponentActivity() {
         previewArea.addView(previewFrame, LinearLayout.LayoutParams(0, -1, 1f))
 
         val sideControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
-        sideControls.addView(toolButton("Play\nPause", 82, 58) { togglePlayback() })
-        sideControls.addView(toolButton("Speed", 82, 58) { showSpeedOptions() })
-        sideControls.addView(toolButton("Delete\nOutside Frames", 82, 68) { keepSelectedSegments() })
-        sideControls.addView(toolButton("Frame\nDelete", 82, 58) { deleteSelectedSegments() })
-        previewArea.addView(sideControls, LinearLayout.LayoutParams(dp(82), -1))
+        sideControls.addView(toolButton("Play\nPause", 76, 58) { togglePlayback() })
+        sideControls.addView(toolButton("Speed", 76, 58) { showSpeedOptions() })
+        sideControls.addView(toolButton("Delete\nOutside Frames", 76, 68) { keepSelectedSegments() })
+        sideControls.addView(toolButton("Frame\nDelete", 76, 58) { deleteSelectedSegments() })
+        previewArea.addView(sideControls, LinearLayout.LayoutParams(dp(76), -1))
         page.addView(previewArea, LinearLayout.LayoutParams(-1, 0, 1.12f))
 
         val storyboardBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
@@ -131,6 +156,22 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(0xFF101D36.toInt())
             itemAnimator = null
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            verticalScrollbarPosition = View.SCROLLBAR_POSITION_RIGHT
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                setVerticalScrollbarThumbDrawable(android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(8).toFloat()
+                    setColor(0xFFFFC21A.toInt())
+                    setSize(dp(7), dp(54))
+                })
+                setVerticalScrollbarTrackDrawable(android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(3).toFloat()
+                    setColor(0x553E526F)
+                })
+            }
             setPadding(0, 0, 0, 0)
             clipToPadding = true
         }
@@ -214,16 +255,23 @@ class MainActivity : ComponentActivity() {
         }
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.clearFilter(); adapter.notifyDataSetChanged(); updateEmptyState()
-        segments.filter { it.videoIndex >= 0 }.forEach { segment ->
-            val uri = videos[segment.videoIndex].uri
+        val workItems = segments.filter { it.videoIndex >= 0 }
+        val third = (workItems.size + 2) / 3
+        for (worker in 0 until 3) {
+            val from = worker * third
+            val to = minOf(workItems.size, from + third)
+            if (from >= to) continue
             thumbJobs += thumbExecutor.submit {
-                val bitmap = extractThumbnail(uri, segment.startMs)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        segment.thumbnail = bitmap
-                        val index = segments.indexOfFirst { it.id == segment.id }
-                        if (index >= 0) adapter.notifyItemChanged(index)
-                    } else bitmap?.recycle()
+                for (segment in workItems.subList(from, to)) {
+                    if (Thread.currentThread().isInterrupted) break
+                    val bitmap = extractThumbnail(videos[segment.videoIndex].uri, segment.startMs)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            segment.thumbnail = bitmap
+                            val index = segments.indexOfFirst { it.id == segment.id }
+                            if (index >= 0) adapter.notifyItemChanged(index)
+                        } else bitmap?.recycle()
+                    }
                 }
             }
         }
@@ -303,6 +351,14 @@ class MainActivity : ComponentActivity() {
         toast("Unselected storyboard pieces removed")
     }
 
+    private fun showVideoInfo() {
+        val video = videos.getOrNull(activeVideoIndex) ?: videos.firstOrNull()
+        if (video == null) { toast("Import a video first"); return }
+        val index = videos.indexOf(video)
+        val details = "Name: ${video.name}\\nDuration: ${formatTime(video.durationMs)}\\nStoryboard pieces: ${segments.count { it.videoIndex == index && it.videoIndex >= 0 }}\\nSource: ${video.uri}"
+        android.app.AlertDialog.Builder(this).setTitle("Video Info").setMessage(details).setPositiveButton("OK", null).show()
+    }
+
     private fun showAllVideos() {
         if (videos.isEmpty()) { toast("No imported videos"); return }
         val names = videos.map { "${it.name}  (${formatTime(it.durationMs)})" }.toTypedArray()
@@ -314,13 +370,92 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showExportMode() {
+        val selected = adapter.selectedIds()
+        if (selected.isEmpty()) { toast("Tap storyboard slides to select them first"); return }
+        val chosen = segments.filter { it.id in selected && it.videoIndex >= 0 }
+        if (chosen.map { it.videoIndex }.distinct().size != 1) {
+            toast("For original-codec export, select pieces from one source video at a time"); return
+        }
         val choices = arrayOf("Keep original codec (stream copy)", "Re-encode / change video structure")
-        android.app.AlertDialog.Builder(this).setTitle("Export mode")
-            .setSingleChoiceItems(choices, if (selectedExportMode == ExportMode.COPY) 0 else 1) { dialog, which ->
+        android.app.AlertDialog.Builder(this).setTitle("Export selected slides")
+            .setSingleChoiceItems(choices, 0) { dialog, which ->
                 selectedExportMode = if (which == 0) ExportMode.COPY else ExportMode.REENCODE
                 dialog.dismiss()
-                toast(if (which == 0) "Stream-copy mode selected" else "Re-encode mode selected")
+                if (selectedExportMode == ExportMode.COPY) {
+                    pendingExportSegments = chosen.sortedBy { it.startMs }
+                    createExportFile.launch("ReVideos_edited.mp4")
+                } else toast("Re-encode export is not implemented yet. Original-codec export is available.")
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun startStreamCopyExport(destination: Uri) {
+        val chosen = pendingExportSegments.toList()
+        if (chosen.isEmpty()) return
+        toast("Saving without changing the original codec…")
+        exportExecutor.execute {
+            val temp = File(cacheDir, "revideos_export_${System.currentTimeMillis()}.mp4")
+            try {
+                muxSelectedSegments(chosen, temp)
+                contentResolver.openOutputStream(destination, "w")!!.use { output ->
+                    temp.inputStream().use { input -> input.copyTo(output) }
+                }
+                runOnUiThread { toast("Export saved successfully") }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Export failed: ${e.message ?: "unsupported source format"}") }
+                try { contentResolver.delete(destination, null, null) } catch (_: Exception) { }
+            } finally { temp.delete() }
+        }
+    }
+
+    private fun muxSelectedSegments(chosen: List<StorySegment>, output: File) {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            extractor.setDataSource(this, videos[chosen.first().videoIndex].uri, null)
+            val trackMap = IntArray(extractor.trackCount) { -1 }
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    extractor.selectTrack(i)
+                    if (muxer == null) muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    trackMap[i] = muxer!!.addTrack(format)
+                }
+            }
+            val writer = muxer ?: throw IllegalStateException("No supported audio/video tracks")
+            writer.start()
+            val buffer = java.nio.ByteBuffer.allocate(8 * 1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var outputBaseUs = 0L
+            for (segment in chosen) {
+                extractor.seekTo(segment.startMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                var firstSampleUs = -1L
+                var lastSampleUs = 0L
+                while (true) {
+                    val track = extractor.sampleTrackIndex
+                    val sampleTime = extractor.sampleTime
+                    if (track < 0 || sampleTime < 0L || sampleTime > segment.endMs * 1000L) break
+                    if (trackMap[track] >= 0) {
+                        if (firstSampleUs < 0L) firstSampleUs = sampleTime
+                        buffer.clear()
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size > buffer.capacity()) throw IllegalStateException("Sample exceeds export buffer")
+                        if (size > 0) {
+                            info.set(0, size, outputBaseUs + (sampleTime - firstSampleUs).coerceAtLeast(0L),
+                                if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                            writer.writeSampleData(trackMap[track], buffer, info)
+                            lastSampleUs = max(lastSampleUs, sampleTime - firstSampleUs)
+                        }
+                    }
+                    if (!extractor.advance()) break
+                }
+                outputBaseUs += max(1_000L, lastSampleUs + 1_000L)
+            }
+            writer.stop()
+        } finally {
+            try { muxer?.release() } catch (_: Exception) { }
+            extractor.release()
+        }
     }
 
     private fun togglePlayback() { val p = player; if (p == null) { if (videos.isNotEmpty()) showAllVideos() else toast("Import a video first") } else if (p.isPlaying) p.pause() else p.play() }
@@ -339,15 +474,15 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         thumbJobs.forEach { it.cancel(true) }; thumbExecutor.shutdownNow()
         playerView.player = null; player?.release(); player = null
+        exportExecutor.shutdown()
         super.onDestroy()
     }
 }
 
-private class StoryboardAdapter(
-    private val items: MutableList<StorySegment>,
-    private val onTap: (StorySegment) -> Unit
-) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
+private class StoryboardAdapter(private val items: MutableList<StorySegment>) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
     private val selected = linkedSetOf<Long>()
+    private var rangeAnchorId: Long? = null
+    private var rangePending = false
     private var filteredVideoIndex: Int? = null
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
 
@@ -358,18 +493,20 @@ private class StoryboardAdapter(
         }
         return SegmentHolder(frame)
     }
+
     override fun onBindViewHolder(holder: SegmentHolder, position: Int) {
-        val segment = visibleItems().getOrNull(position) ?: return
+        val visible = visibleItems()
+        val segment = visible.getOrNull(position) ?: return
         val ctx = holder.frame.context
         holder.frame.removeAllViews()
         holder.frame.setBackgroundColor(if (segment.id in selected) 0xFF526C8D.toInt() else 0xFF1A2D4B.toInt())
         if (segment.videoIndex >= 0) {
             val image = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF20395F.toInt()); setImageBitmap(segment.thumbnail) }
             holder.frame.addView(image, FrameLayout.LayoutParams(-1, -1))
-        }
-        if (segment.videoIndex >= 0 && segment.thumbnail == null) {
-            val loading = TextView(ctx).apply { text = "…"; textSize = 26f; gravity = Gravity.CENTER; setTextColor(0xFFB9C9E0.toInt()) }
-            holder.frame.addView(loading, FrameLayout.LayoutParams(-1, -1))
+            if (segment.thumbnail == null) {
+                val loading = TextView(ctx).apply { text = "…"; textSize = 26f; gravity = Gravity.CENTER; setTextColor(0xFFB9C9E0.toInt()) }
+                holder.frame.addView(loading, FrameLayout.LayoutParams(-1, -1))
+            }
         }
         val number = TextView(ctx).apply { text = "${position + 1}"; textSize = 10f; setTextColor(-1); setPadding(3, 0, 3, 1); setBackgroundColor(0x99000000.toInt()) }
         holder.frame.addView(number, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
@@ -379,15 +516,40 @@ private class StoryboardAdapter(
             val mark = TextView(ctx).apply { text = "✓"; textSize = 14f; setTextColor(-1); setPadding(4, 0, 4, 0); setBackgroundColor(0xCC16834A.toInt()) }
             holder.frame.addView(mark, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         }
-        holder.frame.setOnClickListener { if (segment.videoIndex >= 0) onTap(segment) }
-        holder.frame.setOnLongClickListener { if (segment.videoIndex >= 0) { if (!selected.add(segment.id)) selected.remove(segment.id); notifyItemChanged(position) }; true }
+        holder.frame.setOnClickListener { handleTap(segment, position, visible) }
+        holder.frame.setOnLongClickListener(null)
     }
+
+    private fun handleTap(segment: StorySegment, position: Int, visible: List<StorySegment>) {
+        if (segment.videoIndex < 0) return
+        if (segment.id in selected) {
+            selected.remove(segment.id); rangeAnchorId = null; rangePending = false
+        } else if (rangePending && rangeAnchorId != null) {
+            val anchor = visible.indexOfFirst { it.id == rangeAnchorId }
+            if (anchor >= 0) for (i in minOf(anchor, position)..maxOf(anchor, position)) visible.getOrNull(i)?.takeIf { it.videoIndex >= 0 }?.let { selected.add(it.id) }
+            else selected.add(segment.id)
+            rangeAnchorId = null; rangePending = false
+        } else {
+            selected.add(segment.id); rangeAnchorId = segment.id; rangePending = true
+        }
+        notifyDataSetChanged()
+    }
+
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
-    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
-    fun clearSelection() { selected.clear(); notifyDataSetChanged() }
-    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; notifyDataSetChanged() }
+    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; rangeAnchorId = null; rangePending = false; notifyDataSetChanged() }
+    fun clearSelection() { selected.clear(); rangeAnchorId = null; rangePending = false; notifyDataSetChanged() }
+    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; rangeAnchorId = null; rangePending = false; notifyDataSetChanged() }
     fun clearFilter() { filteredVideoIndex = null }
+    private var cursorId: Long? = null
+    fun moveSelectionCursor(direction: Int) {
+        val visible = visibleItems().filter { it.videoIndex >= 0 }
+        if (visible.isEmpty()) return
+        val current = visible.indexOfFirst { it.id == cursorId }.let { if (it < 0) 0 else it }
+        val next = (current + direction).coerceIn(0, visible.lastIndex)
+        cursorId = visible[next].id
+        notifyDataSetChanged()
+    }
     fun moveSelected(direction: Int) {
         if (selected.isEmpty()) return
         val indices = items.indices.filter { items[it].id in selected }
