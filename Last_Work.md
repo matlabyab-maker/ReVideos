@@ -105,3 +105,18 @@ Build status: source update only; Android Gradle build and device verification h
 - The grid explicitly requests layout after a column-count change. Image content continues to fill each tile using `CENTER_CROP`.
 - This is a source-level correction. Android Gradle build and on-device verification have not yet been run; do not mark the issue confirmed fixed until tested on the device, especially at 6, 8, 10 and 15 columns.
 - Version updated to 1.14 / versionCode 14.
+
+## 2026-12-31 — ReVideos 1.15 (partial selection UI stage)
+
+### Implemented in source
+- Removed the `Group Select` and `Inverse Selected` toolbar buttons; retained `Select All` and `Unselect All`.
+- Removed the per-slide Play glyph and the special selection checkmark.
+- A tap on a valid storyboard tile now toggles its selected state.
+- Tapping a storyboard tile starts playback of that segment only after the user has activated a player Play/Pause button.
+- Removed the old long-press group-selection shortcut.
+
+### Not yet implemented / not verified
+- Dragging across a range of slides to select/deselect the full interval is not yet implemented.
+- The compact 12dp summary (total size, selected slide count, total duration) is not yet implemented.
+- Mixed-source stream-copy joining has not yet been changed.
+- No APK build or device test was run in this environment. Do not treat this partial source stage as a completed release.

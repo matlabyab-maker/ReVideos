@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
     private var gestureChanged = false
     private var playerBrightness = 1f
     private var playerVolume = 1f
+    private var slidePlaybackArmed = false
     private val normalStoryboardSlots = 120
 
     private enum class ExportMode { COPY, REENCODE }
@@ -93,7 +94,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildInterface()
-        adapter = StoryboardAdapter(segments) { segment -> playSegment(segment) }
+        adapter = StoryboardAdapter(segments) { segment -> if (slidePlaybackArmed) playSegment(segment) }
         grid.adapter = adapter
         restoreNormalStoryboardSlots()
         updateEmptyState()
@@ -274,7 +275,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             setBackgroundColor(0xFFE8E5DC.toInt())
             addView(toolButton("Back 5s", 56, 32) { player?.seekTo(((player?.currentPosition ?: 0L) - 5000L).coerceAtLeast(0L)) })
-            addView(toolButton("Play / Pause", 76, 32) { togglePlayback() })
+            addView(toolButton("Play / Pause", 76, 32) { armSlidePlaybackAndToggle() })
             addView(toolButton("Forward 5s", 66, 32) { player?.seekTo((player?.currentPosition ?: 0L) + 5000L) })
             addView(toolButton("Speed", 54, 32) { showSpeedOptions() })
         }
@@ -282,7 +283,7 @@ class MainActivity : ComponentActivity() {
         previewArea.addView(playerColumn, LinearLayout.LayoutParams(0, -1, 1f))
 
         val sideControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
-        sideControls.addView(toolButton("Play\nPause", 76, 58) { togglePlayback() })
+        sideControls.addView(toolButton("Play\nPause", 76, 58) { armSlidePlaybackAndToggle() })
         sideControls.addView(toolButton("Speed", 76, 58) { showSpeedOptions() })
         sideControls.addView(toolButton("Delete\nOutside Frames", 76, 68) { keepSelectedSegments() })
         sideControls.addView(toolButton("Frame\nDelete", 76, 58) { deleteSelectedSegments() })
@@ -294,18 +295,7 @@ class MainActivity : ComponentActivity() {
         storyboardBar.addView(toolButton("Search\nBy Photo", 72, 60) { comingSoon("Search by photo") }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Columns\n5", 72, 60) { showColumnsMenu() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Time\nLines", 72, 60) { showTimeSplitDialog() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        val groupSelectButton = toolButton("Group\nSelect", 72, 60) {
-            adapter.toggleGroupSelectionMode()
-            toast(if (adapter.isGroupSelectionMode()) "Group selection ON: tap slides to add or remove them" else "Group selection OFF")
-        }
-        groupSelectButton.setOnLongClickListener {
-            adapter.armRangeSelection()
-            toast("Range selection: tap the first slide, then the last slide")
-            true
-        }
-        storyboardBar.addView(groupSelectButton, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Select\nAll", 72, 60) { adapter.selectAll() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Inverse\nSelected", 72, 60) { adapter.invertSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Unselect\nAll", 72, 60) { adapter.clearSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("All\nVideos", 72, 60) { showAllVideos() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("All\nView", 72, 60) { adapter.clearFilter(); adapter.notifyDataSetChanged() }, LinearLayout.LayoutParams(0, dp(60), 1f))
@@ -775,6 +765,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun armSlidePlaybackAndToggle() {
+        slidePlaybackArmed = true
+        togglePlayback()
+    }
+
     private fun togglePlayback() { val p = player; if (p == null) { if (videos.isNotEmpty()) showAllVideos() else toast("Import a video first") } else if (p.isPlaying) p.pause() else p.play() }
     private fun showSpeedOptions() {
         val speeds = arrayOf("0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "2.0×")
@@ -1000,21 +995,6 @@ private class StoryboardAdapter(
                 val loading = TextView(ctx).apply { text = "…"; textSize = 22f; gravity = Gravity.CENTER; setTextColor(0xFFB9C9E0.toInt()) }
                 holder.frame.addView(loading, FrameLayout.LayoutParams(-1, -1))
             }
-            // Overlay the play glyph while leaving the extracted frame visible beneath it.
-            val play = TextView(ctx).apply {
-                text = "▶"
-                textSize = if (cellWidth / density < 58f) 13f else 20f
-                gravity = Gravity.CENTER
-                setTextColor(0xFFE5F0FF.toInt())
-                setShadowLayer(3f, 1f, 1f, 0xFF000000.toInt())
-                setBackgroundColor(0x55304058)
-            }
-            val playSize = (cellHeight * 0.58f).toInt().coerceAtLeast((22 * density).toInt())
-            play.isClickable = true
-            play.isFocusable = true
-            play.contentDescription = "Play ${segment.videoName} from ${format(segment.startMs)}"
-            play.setOnClickListener { onPlaySegment(segment) }
-            holder.frame.addView(play, FrameLayout.LayoutParams(playSize, playSize, Gravity.CENTER))
         }
         val firstForVideo = segment.videoIndex >= 0 && items.firstOrNull { it.videoIndex == segment.videoIndex }?.id == segment.id
         if (firstForVideo) {
@@ -1047,19 +1027,7 @@ private class StoryboardAdapter(
             setBackgroundColor(0x99000000.toInt())
         }
         holder.frame.addView(time, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
-        if (segment.id in selected) {
-            val mark = TextView(ctx).apply { text = "✓"; textSize = 14f; setTextColor(-1); setPadding(4, 0, 4, 0); setBackgroundColor(0xCC16834A.toInt()) }
-            holder.frame.addView(mark, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
-        }
         holder.frame.setOnClickListener { handleTap(segment, position, visible) }
-        holder.frame.setOnLongClickListener {
-            if (segment.videoIndex >= 0) {
-                groupToggleMode = true
-                if (!selected.add(segment.id)) selected.remove(segment.id)
-                notifyDataSetChanged()
-                true
-            } else false
-        }
     }
 
     private fun handleTap(segment: StorySegment, position: Int, visible: List<StorySegment>) {
@@ -1083,6 +1051,7 @@ private class StoryboardAdapter(
             if (!groupToggleMode) { /* ordinary tap toggles one slide */ }
         }
         notifyDataSetChanged()
+        onPlaySegment(segment)
     }
 
     fun toggleGroupSelectionMode() {

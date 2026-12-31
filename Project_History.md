@@ -87,3 +87,6 @@
 - پس از تغییر تعداد ستون‌ها، درخواست چیدمان مجدد به Grid داده می‌شود؛ نمایش تصویر با CENTER_CROP حفظ شده است.
 - این اصلاح در سطح سورس انجام شده است؛ بیلد Gradle و آزمایش روی گوشی هنوز انجام نشده و رفع قطعی مشکل باید در ستون‌های 6، 8، 10 و 15 بررسی شود.
 - نسخه برنامه به 1.14 و versionCode به 14 ارتقا یافت.
+
+## Version 1.15 — 2026-12-31
+Partial implementation of the requested storyboard interaction changes: removed Group Select and Inverse Selected toolbar controls, removed per-tile Play and selection-checkmark overlays, made tile taps toggle selection, and gated tile-triggered playback behind activation of the player's Play/Pause control. Range-drag selection, selected-items summary, and mixed-source stream-copy support remain pending. APK build/device verification not performed.

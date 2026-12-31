@@ -54,7 +54,7 @@ Build and on-device verification are still required; this environment does not h
 - Android build and device verification remain required.
 
 
-## Version 1.14 storyboard sizing correction
+## Version 1.15 storyboard sizing correction
 - Storyboard tile height is now measured from the exact width assigned to each grid cell, using a consistent 0.68 height/width ratio.
 - Supports dynamic column changes from 1 to 15 without relying on stale screen-width calculations.
 - `CENTER_CROP` remains in place so thumbnail images fill their cells.
