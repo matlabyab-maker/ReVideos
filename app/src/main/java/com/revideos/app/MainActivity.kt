@@ -495,9 +495,50 @@ class MainActivity : ComponentActivity() {
                 dialog.dismiss()
                 if (selectedExportMode == ExportMode.COPY) {
                     pendingExportSegments = chosen.sortedBy { it.startMs }
-                    createExportFile.launch("ReVideos_edited.mp4")
+                    showExportFilenameDialog(chosen.first().videoIndex)
                 } else toast("Re-encode export is not implemented yet. Original-codec export is available.")
             }.setNegativeButton("Cancel", null).show()
+    }
+
+
+    /** The editable field contains only the base name; the selected output extension is appended by the app. */
+    private fun showExportFilenameDialog(videoIndex: Int) {
+        val sourceName = videos.getOrNull(videoIndex)?.name ?: "ReVideos"
+        val baseName = sourceName.substringBeforeLast('.', sourceName).ifBlank { "ReVideos" }
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val suggestedName = "${baseName}_$date"
+        val input = EditText(this).apply {
+            setSingleLine(true)
+            hint = "Output file name (without extension)"
+            setText(suggestedName)
+            setSelection(text.length)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(20)
+            setPadding(pad, dp(8), pad, 0)
+            addView(input, LinearLayout.LayoutParams(-1, dp(52)))
+            addView(TextView(this@MainActivity).apply {
+                text = "The .mp4 extension will be added automatically when saving."
+                textSize = 12f
+                setPadding(0, dp(6), 0, 0)
+            })
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Export file name")
+            .setView(container)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val entered = input.text.toString().trim()
+                // Keep the extension out of the editable base-name field and prevent duplicate suffixes.
+                val cleanBase = entered.replace(Regex("(?i)\\.(mp4|m4v|mov|mkv|webm|avi|3gp)$"), "").trim().trimEnd('.', ' ')
+                if (cleanBase.isBlank()) {
+                    toast("Enter a file name")
+                } else {
+                    createExportFile.launch("$cleanBase.mp4")
+                }
+            }
+            .show()
     }
 
     private fun startStreamCopyExport(destination: Uri) {
