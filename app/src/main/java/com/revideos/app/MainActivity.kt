@@ -363,9 +363,8 @@ class MainActivity : ComponentActivity() {
             .setSingleChoiceItems(options, storyboardColumns - 1) { dialog, which ->
                 storyboardColumns = which + 1
                 (grid.layoutManager as? GridLayoutManager)?.spanCount = storyboardColumns
-                // Keep the existing control in its exact position; only its label changes.
-                val bar = grid.parent as? LinearLayout
                 dialog.dismiss()
+                grid.requestLayout()
                 toast("Storyboard columns: $storyboardColumns")
                 adapter.notifyDataSetChanged()
             }.setNegativeButton("Cancel", null).show()
@@ -927,6 +926,28 @@ private class StoryboardScrollbar(
     }
 }
 
+/**
+ * A storyboard cell with a fixed width-to-height ratio. GridLayoutManager
+ * supplies the exact width for each span; deriving height from that width
+ * keeps every tile aligned for 1–15 columns and after runtime changes.
+ */
+private class StoryboardTileView(context: android.content.Context) : FrameLayout(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val targetHeight = (width * HEIGHT_RATIO).toInt()
+            .coerceAtLeast((42f * resources.displayMetrics.density).toInt())
+        super.onMeasure(
+            widthMeasureSpec,
+            MeasureSpec.makeMeasureSpec(targetHeight, MeasureSpec.EXACTLY)
+        )
+        setMeasuredDimension(measuredWidth, targetHeight)
+    }
+
+    companion object {
+        const val HEIGHT_RATIO = 0.68f
+    }
+}
+
 private class StoryboardAdapter(
     private val items: MutableList<StorySegment>,
     private val onPlaySegment: (StorySegment) -> Unit
@@ -939,8 +960,13 @@ private class StoryboardAdapter(
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SegmentHolder {
-        val frame = FrameLayout(parent.context).apply {
-            layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.density * 92).toInt())
+        // Derive each tile's height from the width actually assigned by
+        // GridLayoutManager, not from the device's screen width.
+        val frame = StoryboardTileView(parent.context).apply {
+            layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             setBackgroundColor(0xFF1A2D4B.toInt())
         }
         return SegmentHolder(frame)
@@ -952,14 +978,16 @@ private class StoryboardAdapter(
         val ctx = holder.frame.context
         holder.frame.removeAllViews()
         holder.frame.setBackgroundColor(if (segment.id in selected) 0xFF526C8D.toInt() else 0xFF1A2D4B.toInt())
-        // Responsive tile height prevents narrow columns from cropping the frame away.
+        // The tile view measures itself from its real allocated width.
+        // Avoid stale RecyclerView/screen-width calculations after span changes.
         val density = ctx.resources.displayMetrics.density
         val recycler = holder.frame.parent as? RecyclerView
         val columns = (recycler?.layoutManager as? GridLayoutManager)?.spanCount ?: 5
-        val availableWidth = recycler?.width?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
-        val cellWidth = availableWidth / columns
-        val cellHeight = (cellWidth * 0.68f).toInt().coerceAtLeast((42 * density).toInt())
-        holder.frame.layoutParams = (holder.frame.layoutParams ?: RecyclerView.LayoutParams(-1, cellHeight)).apply { height = cellHeight }
+        val measuredWidth = holder.frame.width.takeIf { it > 0 }
+            ?: ((recycler?.width?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels) / columns)
+        val cellWidth = measuredWidth
+        val cellHeight = (cellWidth * StoryboardTileView.HEIGHT_RATIO).toInt()
+            .coerceAtLeast((42f * density).toInt())
         if (segment.videoIndex >= 0) {
             val image = ImageView(ctx).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP

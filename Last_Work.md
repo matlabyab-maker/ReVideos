@@ -96,3 +96,12 @@ Verification:
 Not completed in this source update: writing the shared Auto Tag into exported MP4 metadata, subtitle-track muxing, and real Re-encode. The current MediaMuxer path cannot write arbitrary MP4 metadata tags or subtitle tracks. These must not be reported as implemented.
 
 Build status: source update only; Android Gradle build and device verification have not been run in this environment.
+
+
+## Version 1.14 — storyboard tile sizing correction
+
+- Replaced per-bind height calculations based on screen/RecyclerView width with a dedicated `StoryboardTileView` that derives its measured height from the exact width assigned to that cell by `GridLayoutManager`.
+- All tiles now use the same 0.68 height-to-width ratio, including after changing the storyboard column count from 1 through 15.
+- The grid explicitly requests layout after a column-count change. Image content continues to fill each tile using `CENTER_CROP`.
+- This is a source-level correction. Android Gradle build and on-device verification have not yet been run; do not mark the issue confirmed fixed until tested on the device, especially at 6, 8, 10 and 15 columns.
+- Version updated to 1.14 / versionCode 14.
