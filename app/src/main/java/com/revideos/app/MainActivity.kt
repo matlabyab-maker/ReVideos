@@ -2,6 +2,7 @@ package com.revideos.app
 
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.AudioManager
 import android.media.MediaExtractor
 import android.media.MediaMuxer
 import android.media.MediaCodec
@@ -57,6 +58,10 @@ class MainActivity : ComponentActivity() {
     private val exportExecutor = Executors.newSingleThreadExecutor()
     private var pendingExportSegments: List<StorySegment> = emptyList()
     private var storyboardColumns = 5
+    private var gestureStartY = 0f
+    private var gestureStartValue = 0f
+    private var gestureSide = 0
+    private var gestureChanged = false
     private val normalStoryboardSlots = 120
 
     private enum class ExportMode { COPY, REENCODE }
@@ -219,12 +224,80 @@ class MainActivity : ComponentActivity() {
         leftControls.addView(leftColA); leftControls.addView(leftColB)
         previewArea.addView(leftControls, LinearLayout.LayoutParams(dp(116), -1))
 
+        val playerColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF05080D.toInt())
+        }
         val previewFrame = FrameLayout(this).apply { setBackgroundColor(0xFF05080D.toInt()) }
-        playerView = PlayerView(this).apply { useController = true; setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING); setBackgroundColor(0xFF05080D.toInt()) }
+        playerView = PlayerView(this).apply {
+            useController = false
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            setBackgroundColor(0xFF05080D.toInt())
+        }
         previewFrame.addView(playerView, FrameLayout.LayoutParams(-1, -1))
-        emptyLabel = TextView(this).apply { text = "Import videos, then split them into storyboard pieces"; textSize = 14f; setTextColor(0xFFE6EAF2.toInt()); gravity = Gravity.CENTER }
+        emptyLabel = TextView(this).apply {
+            text = "Import videos, then split them into storyboard pieces"
+            textSize = 14f
+            setTextColor(0xFFE6EAF2.toInt())
+            gravity = Gravity.CENTER
+        }
         previewFrame.addView(emptyLabel, FrameLayout.LayoutParams(-1, -1))
-        previewArea.addView(previewFrame, LinearLayout.LayoutParams(0, -1, 1f))
+        val gestureOverlay = View(this).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            isClickable = true
+            setOnTouchListener { view, event ->
+                val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+                val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        gestureStartY = event.y
+                        gestureSide = if (event.x < view.width / 2f) 0 else 1
+                        gestureChanged = false
+                        gestureStartValue = if (gestureSide == 0) {
+                            val current = window.attributes.screenBrightness
+                            if (current < 0f) 0.5f else current
+                        } else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val delta = gestureStartY - event.y
+                        if (kotlin.math.abs(delta) > dp(8)) gestureChanged = true
+                        if (gestureChanged) {
+                            val fraction = (delta / view.height.coerceAtLeast(1).toFloat()) * 1.8f
+                            if (gestureSide == 0) {
+                                val attrs = window.attributes
+                                attrs.screenBrightness = (gestureStartValue + fraction).coerceIn(0.02f, 1f)
+                                window.attributes = attrs
+                            } else {
+                                val value = (gestureStartValue + fraction * maxVolume).toInt().coerceIn(0, maxVolume)
+                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
+                            }
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (!gestureChanged) togglePlayback()
+                        view.performClick()
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> true
+                    else -> true
+                }
+            }
+        }
+        previewFrame.addView(gestureOverlay, FrameLayout.LayoutParams(-1, -1))
+        playerColumn.addView(previewFrame, LinearLayout.LayoutParams(-1, 0, 1f))
+        val playerTools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xFFE8E5DC.toInt())
+            addView(toolButton("Back 5s", 56, 32) { player?.seekTo(((player?.currentPosition ?: 0L) - 5000L).coerceAtLeast(0L)) })
+            addView(toolButton("Play / Pause", 76, 32) { togglePlayback() })
+            addView(toolButton("Forward 5s", 66, 32) { player?.seekTo((player?.currentPosition ?: 0L) + 5000L) })
+            addView(toolButton("Speed", 54, 32) { showSpeedOptions() })
+        }
+        playerColumn.addView(playerTools, LinearLayout.LayoutParams(-1, dp(34)))
+        previewArea.addView(playerColumn, LinearLayout.LayoutParams(0, -1, 1f))
 
         val sideControls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
         sideControls.addView(toolButton("Play\nPause", 76, 58) { togglePlayback() })
@@ -239,7 +312,16 @@ class MainActivity : ComponentActivity() {
         storyboardBar.addView(toolButton("Search\nBy Photo", 72, 60) { comingSoon("Search by photo") }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Columns\n5", 72, 60) { showColumnsMenu() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Time\nLines", 72, 60) { showTimeSplitDialog() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Range\nSelect", 72, 60) { adapter.armRangeSelection(); toast("Tap the first slide, then the last slide of the range") }, LinearLayout.LayoutParams(0, dp(60), 1f))
+        val groupSelectButton = toolButton("Group\nSelect", 72, 60) {
+            adapter.toggleGroupSelectionMode()
+            toast(if (adapter.isGroupSelectionMode()) "Group selection ON: tap slides to add or remove them" else "Group selection OFF")
+        }
+        groupSelectButton.setOnLongClickListener {
+            adapter.armRangeSelection()
+            toast("Range selection: tap the first slide, then the last slide")
+            true
+        }
+        storyboardBar.addView(groupSelectButton, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Select\nAll", 72, 60) { adapter.selectAll() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Inverse\nSelected", 72, 60) { adapter.invertSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Unselect\nAll", 72, 60) { adapter.clearSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
@@ -252,26 +334,32 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(0xFF101D36.toInt())
             itemAnimator = null
             overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = true
-            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
-            verticalScrollbarPosition = View.SCROLLBAR_POSITION_RIGHT
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                setVerticalScrollbarThumbDrawable(android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    cornerRadius = dp(8).toFloat()
-                    setColor(0xFFFFC21A.toInt())
-                    setSize(dp(14), dp(86))
-                })
-                setVerticalScrollbarTrackDrawable(android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    cornerRadius = dp(3).toFloat()
-                    setColor(0x553E526F)
-                })
-            }
+            // A dedicated overlay scrollbar is used below so the yellow handle
+            // remains visible and draggable instead of fading like the system bar.
+            isVerticalScrollBarEnabled = false
             setPadding(0, 0, 0, 0)
             clipToPadding = true
         }
-        page.addView(grid, LinearLayout.LayoutParams(-1, 0, 1.9f))
+        val storyboardViewport = FrameLayout(this).apply {
+            setBackgroundColor(0xFF101D36.toInt())
+            clipChildren = true
+            clipToPadding = true
+        }
+        storyboardViewport.addView(grid, FrameLayout.LayoutParams(-1, -1))
+        val storyboardScrollbar = StoryboardScrollbar(this, grid).apply {
+            elevation = dp(8).toFloat()
+        }
+        storyboardViewport.addView(
+            storyboardScrollbar,
+            FrameLayout.LayoutParams(dp(18), -1, Gravity.END or Gravity.TOP)
+        )
+        grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                storyboardScrollbar.invalidate()
+            }
+        })
+        storyboardViewport.post { storyboardScrollbar.invalidate() }
+        page.addView(storyboardViewport, LinearLayout.LayoutParams(-1, 0, 1.9f))
         setContentView(page)
     }
 
@@ -733,6 +821,130 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
+/**
+ * Always-visible storyboard scrollbar matching the yellow handle in the
+ * approved reference. The handle follows RecyclerView scroll position and
+ * can be dragged directly; tapping the track pages toward that position.
+ */
+private class StoryboardScrollbar(
+    context: android.content.Context,
+    private val recyclerView: RecyclerView
+) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val trackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x88485B76.toInt()
+        style = android.graphics.Paint.Style.FILL
+    }
+    private val thumbPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFC21A.toInt()
+        style = android.graphics.Paint.Style.FILL
+    }
+    private val gripPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF6D5100.toInt()
+        strokeWidth = 1.5f * density
+        strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+    private var dragging = false
+    private var dragOffset = 0f
+    private var thumbTop = 0f
+    private var thumbHeight = 0f
+    private val minThumb = 48f * density
+    private val horizontalInset = 2f * density
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val trackLeft = horizontalInset
+        val trackRight = w - horizontalInset
+        val trackTop = 2f * density
+        val trackBottom = h - 2f * density
+        val trackHeight = (trackBottom - trackTop).coerceAtLeast(1f)
+        val range = recyclerView.computeVerticalScrollRange()
+        val extent = recyclerView.computeVerticalScrollExtent()
+        val offset = recyclerView.computeVerticalScrollOffset()
+        val scrollable = range > extent && range > 0
+
+        canvas.drawRoundRect(
+            trackLeft, trackTop, trackRight, trackBottom,
+            5f * density, 5f * density, trackPaint
+        )
+        if (!scrollable) {
+            thumbHeight = trackHeight
+            thumbTop = trackTop
+            return
+        }
+
+        thumbHeight = (trackHeight * extent.toFloat() / range.toFloat())
+            .coerceAtLeast(minThumb).coerceAtMost(trackHeight)
+        val maxTop = trackBottom - thumbHeight
+        val maxOffset = (range - extent).coerceAtLeast(1)
+        thumbTop = trackTop + (maxTop - trackTop) * (offset.toFloat() / maxOffset)
+        canvas.drawRoundRect(
+            trackLeft, thumbTop, trackRight, thumbTop + thumbHeight,
+            7f * density, 7f * density, thumbPaint
+        )
+        val centerX = (trackLeft + trackRight) / 2f
+        val centerY = thumbTop + thumbHeight / 2f
+        for (line in -1..1) {
+            val y = centerY + line * 3.5f * density
+            canvas.drawLine(centerX - 2.2f * density, y, centerX + 2.2f * density, y, gripPaint)
+        }
+    }
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        val range = recyclerView.computeVerticalScrollRange()
+        val extent = recyclerView.computeVerticalScrollExtent()
+        if (range <= extent || range <= 0) return false
+        val trackTop = 2f * density
+        val trackBottom = height - 2f * density
+        val trackHeight = (trackBottom - trackTop).coerceAtLeast(1f)
+        val effectiveThumbHeight = thumbHeight.coerceAtLeast(minThumb).coerceAtMost(trackHeight)
+        val maxTop = (trackBottom - effectiveThumbHeight).coerceAtLeast(trackTop)
+        val maxOffset = (range - extent).coerceAtLeast(1)
+
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                val y = event.y
+                val insideThumb = y >= thumbTop && y <= thumbTop + effectiveThumbHeight
+                if (insideThumb) {
+                    dragging = true
+                    dragOffset = y - thumbTop
+                } else {
+                    dragging = true
+                    dragOffset = effectiveThumbHeight / 2f
+                    val targetTop = (y - dragOffset).coerceIn(trackTop, maxTop)
+                    val fraction = if (maxTop <= trackTop) 0f else (targetTop - trackTop) / (maxTop - trackTop)
+                    recyclerView.scrollBy(0, ((range - extent) * fraction).toInt() - recyclerView.computeVerticalScrollOffset())
+                }
+                invalidate()
+                return true
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (!dragging) return false
+                val targetTop = (event.y - dragOffset).coerceIn(trackTop, maxTop)
+                val fraction = if (maxTop <= trackTop) 0f else (targetTop - trackTop) / (maxTop - trackTop)
+                val targetOffset = ((range - extent) * fraction).toInt()
+                recyclerView.scrollBy(0, targetOffset - recyclerView.computeVerticalScrollOffset())
+                invalidate()
+                return true
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                val wasDragging = dragging
+                dragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                invalidate()
+                return wasDragging
+            }
+        }
+        return true
+    }
+}
+
 private class StoryboardAdapter(private val items: MutableList<StorySegment>) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
     private val selected = linkedSetOf<Long>()
     private var rangeAnchorId: Long? = null
@@ -765,7 +977,7 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
         holder.frame.layoutParams = (holder.frame.layoutParams ?: RecyclerView.LayoutParams(-1, cellHeight)).apply { height = cellHeight }
         if (segment.videoIndex >= 0) {
             val image = ImageView(ctx).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
+                scaleType = ImageView.ScaleType.CENTER_CROP
                 setBackgroundColor(0xFF20395F.toInt())
                 setImageBitmap(segment.thumbnail)
                 contentDescription = segment.videoName
@@ -787,10 +999,37 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
             val playSize = (cellHeight * 0.58f).toInt().coerceAtLeast((22 * density).toInt())
             holder.frame.addView(play, FrameLayout.LayoutParams(playSize, playSize, Gravity.CENTER))
         }
-        val number = TextView(ctx).apply { text = "${position + 1}"; textSize = 10f; setTextColor(-1); setPadding(3, 0, 3, 1); setBackgroundColor(0x99000000.toInt()) }
+        val firstForVideo = segment.videoIndex >= 0 && items.firstOrNull { it.videoIndex == segment.videoIndex }?.id == segment.id
+        if (firstForVideo) {
+            val badge = TextView(ctx).apply {
+                text = "FIRST"
+                textSize = 7f
+                setTextColor(0xFF5B1236.toInt())
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setPadding(4, 1, 4, 1)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xFFFFA6D0.toInt())
+                    cornerRadius = 4f * density
+                }
+            }
+            holder.frame.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+        }
+        val number = TextView(ctx).apply {
+            text = "${position + 1}"
+            textSize = 10f
+            setTextColor(-1)
+            setPadding(3, 0, 3, 1)
+            setBackgroundColor(0x99000000.toInt())
+        }
         holder.frame.addView(number, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
-        val time = TextView(ctx).apply { text = if (segment.videoIndex >= 0) "${format(segment.startMs)}–${format(segment.endMs)}" else ""; textSize = 8f; setTextColor(-1); setPadding(2, 0, 2, 0); setBackgroundColor(0x99000000.toInt()) }
-        holder.frame.addView(time, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+        val time = TextView(ctx).apply {
+            text = if (segment.videoIndex >= 0) "${format(segment.startMs)}–${format(segment.endMs)}" else ""
+            textSize = 8f
+            setTextColor(-1)
+            setPadding(3, 1, 3, 1)
+            setBackgroundColor(0x99000000.toInt())
+        }
+        holder.frame.addView(time, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         if (segment.id in selected) {
             val mark = TextView(ctx).apply { text = "✓"; textSize = 14f; setTextColor(-1); setPadding(4, 0, 4, 0); setBackgroundColor(0xCC16834A.toInt()) }
             holder.frame.addView(mark, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
@@ -829,16 +1068,26 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
         notifyDataSetChanged()
     }
 
+    fun toggleGroupSelectionMode() {
+        groupToggleMode = !groupToggleMode
+        rangeAnchorId = null
+        rangeSelectionArmed = false
+        notifyDataSetChanged()
+    }
+
+    fun isGroupSelectionMode(): Boolean = groupToggleMode
+
     fun armRangeSelection() {
+        groupToggleMode = false
         rangeAnchorId = null
         rangeSelectionArmed = true
     }
 
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
-    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
+    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; groupToggleMode = false; notifyDataSetChanged() }
     fun clearSelection() { selected.clear(); rangeAnchorId = null; rangeSelectionArmed = false; groupToggleMode = false; notifyDataSetChanged() }
-    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
+    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; groupToggleMode = false; notifyDataSetChanged() }
     fun clearFilter() { filteredVideoIndex = null }
     private var cursorId: Long? = null
     fun moveSelectionCursor(direction: Int) {

@@ -40,3 +40,38 @@ Not implemented / not verified in this update:
 - Subtitle tracks are not muxed by the current stream-copy code (it currently maps video/audio tracks only).
 - Re-encode export remains unimplemented; therefore preservation of all audio/subtitle tracks in re-encode is also outstanding.
 - No real Gradle build or device test was run in this environment. Storyboard layout should still be verified on-device at 6–15 columns.
+
+
+## 2026-12-31 — Version 1.9
+
+Implemented in this source update:
+- Replaced the fading system scrollbar with a dedicated, always-visible yellow storyboard scrollbar and rounded handle on the right edge.
+- The handle size and position follow the RecyclerView's real scroll range and visible extent.
+- The handle can be dragged to navigate through storyboard rows; tapping the track jumps toward that position.
+- Storyboard thumbnails use center-crop so each image fills its complete equal-sized tile without letterboxing or distortion.
+- Version updated to 1.9 / versionCode 10.
+
+Verification:
+- Source-level implementation completed.
+- A real Android Gradle build and on-device interaction test have not yet been run in this environment.
+
+
+## 2026-12-31 — Version 1.10
+
+- Added an explicit Group Select control to the storyboard toolbar.
+- Tap Group Select to enable/disable multi-slide selection mode; while enabled, tapping slides adds/removes them from the current selection.
+- Long-press the Group Select control to retain and activate the existing two-tap Range Select behavior.
+- Inverse Selected toggles selection for every real slide currently visible in the storyboard, while leaving filtered-out selections unchanged.
+- Select All, Inverse Selected and Unselect All cancel pending range selection and exit group-selection mode.
+- Version updated to 1.10 / versionCode 11.
+- Android Gradle build and device verification are still required.
+
+
+## 2026-12-31 — Version 1.11
+
+- Added a small pink FIRST badge at the upper-left corner of the first remaining storyboard piece for each source video. The badge is calculated from the current segment list, so it moves to the next remaining piece after deletion.
+- Changed slide number and time labels to compact, corner-sized translucent backgrounds rather than full-width overlays. Selection mark remains a small corner badge.
+- Disabled the large built-in Media3 controller overlay and moved compact Back 5s, Play/Pause, Forward 5s and Speed controls into a short strip directly below the player frame.
+- Added in-player vertical swipe controls: swipe upward/downward on the left half to adjust screen brightness, and on the right half to adjust media volume. A simple tap toggles playback.
+- Version updated to 1.11 / versionCode 12.
+- Android Gradle build and on-device gesture/layout verification are still required.

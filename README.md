@@ -1,4 +1,4 @@
-# ReVideos 1.5
+# ReVideos 1.9
 
 This update keeps the existing editor/player baseline and adds or adjusts:
 - A visible `Save / Export` entry point for exporting selected storyboard slides.
@@ -17,3 +17,24 @@ Important export limitations:
 Build configuration: Java 17, Kotlin JVM target 17, and GitHub Actions for all branches with manual dispatch.
 
 Build and on-device verification are still required; this environment does not have the Android SDK/Gradle distribution or network access to run the Android build.
+
+
+## Version 1.9 storyboard update
+- Adds a dedicated always-visible yellow scrollbar and rounded draggable handle at the right edge of the storyboard.
+- The handle tracks the actual scroll range and viewport; dragging it scrolls the storyboard and tapping the track jumps to the corresponding position.
+- Storyboard thumbnails fill each equal-sized tile with center-crop, preserving image proportions without blank bands.
+- Build and device verification remain required.
+
+
+## Version 1.10 selection update
+- Adds an explicit Group Select mode. Tap the control to enable/disable multi-slide selection; tap slides to add/remove them.
+- Long-press Group Select to activate the existing two-tap range-selection behavior.
+- Inverse Selected toggles every real slide visible under the current storyboard filter and leaves filtered-out selections unchanged.
+- Select All, Inverse Selected and Unselect All exit active group/range modes.
+
+
+## Version 1.11 player and storyboard update
+- Adds a small pink FIRST badge to the first remaining slide of each source video.
+- Makes slide number/time overlays compact and translucent, sized to their text.
+- Moves compact playback controls below the video frame and removes the large overlay controller.
+- Vertical swipe on the left half adjusts screen brightness; vertical swipe on the right half adjusts media volume; tap toggles playback.
