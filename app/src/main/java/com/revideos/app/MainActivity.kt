@@ -79,7 +79,8 @@ class MainActivity : ComponentActivity() {
         }
         updateEmptyState()
         if (player == null && videos.isNotEmpty()) playVideo(0, 0L)
-        Toast.makeText(this, "$added video(s) imported. Choose Lines Numbers or Time Lines to create storyboard pieces.", Toast.LENGTH_LONG).show()
+        if (added > 0) createInitialStoryboard()
+        Toast.makeText(this, "$added video(s) imported; initial storyboard rendering started.", Toast.LENGTH_LONG).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,6 +90,98 @@ class MainActivity : ComponentActivity() {
         grid.adapter = adapter
         restoreNormalStoryboardSlots()
         updateEmptyState()
+        handleIncomingVideoIntent(intent)
+    }
+
+    private fun handleIncomingVideoIntent(incoming: android.content.Intent?) {
+        if (incoming == null) return
+        val incomingUris = mutableListOf<Uri>()
+        when (incoming.action) {
+            android.content.Intent.ACTION_SEND -> (incoming.getParcelableExtra<Uri>(android.content.Intent.EXTRA_STREAM))?.let { incomingUris.add(it) }
+            android.content.Intent.ACTION_VIEW -> incoming.data?.let { incomingUris.add(it) }
+            android.content.Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val list = incoming.getParcelableArrayListExtra<Uri>(android.content.Intent.EXTRA_STREAM)
+                list?.let { incomingUris.addAll(it) }
+            }
+        }
+        var added = 0
+        incomingUris.forEach { uri ->
+            try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+            if (videos.none { it.uri == uri }) {
+                videos.add(VideoEntry(uri, queryDisplayName(uri) ?: "Video ${videos.size + 1}", readDuration(uri)))
+                added++
+            }
+        }
+        if (added > 0) {
+            updateEmptyState()
+            if (player == null) playVideo(videos.lastIndex, 0L)
+            createInitialStoryboard()
+        }
+    }
+
+    private fun selectedSourceVideo(): VideoEntry? {
+        val selected = adapter.selectedIds()
+        val index = segments.firstOrNull { it.id in selected && it.videoIndex >= 0 }?.videoIndex
+            ?: activeVideoIndex.takeIf { it >= 0 }
+        return videos.getOrNull(index ?: -1)
+    }
+
+    private fun shareSelectedVideo() {
+        val video = selectedSourceVideo() ?: run { toast("Select a slide or play a video first"); return }
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "video/*"
+            putExtra(android.content.Intent.EXTRA_STREAM, video.uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(android.content.Intent.createChooser(send, "Share video"))
+    }
+
+    private fun openSelectedVideoWith() {
+        val video = selectedSourceVideo() ?: run { toast("Select a slide or play a video first"); return }
+        val view = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(video.uri, "video/*")
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try { startActivity(android.content.Intent.createChooser(view, "Open video with")) }
+        catch (_: Exception) { toast("No compatible video app found") }
+    }
+
+    private fun createInitialStoryboard() {
+        if (videos.isEmpty()) return
+        thumbJobs.forEach { it.cancel(true) }; thumbJobs.clear()
+        segments.clear()
+        val valid = videos.indices.filter { videos[it].durationMs > 0L }
+        if (valid.isEmpty()) { restoreNormalStoryboardSlots(); adapter.notifyDataSetChanged(); return }
+        val totalSlots = normalStoryboardSlots
+        val base = totalSlots / valid.size
+        var remainder = totalSlots % valid.size
+        valid.forEach { videoIndex ->
+            val count = base + if (remainder-- > 0) 1 else 0
+            val video = videos[videoIndex]
+            val pieceDuration = max(1L, video.durationMs / count.coerceAtLeast(1))
+            repeat(count.coerceAtLeast(1)) { part ->
+                val start = part * pieceDuration
+                if (start < video.durationMs) {
+                    val end = if (part == count - 1) video.durationMs else minOf(video.durationMs, start + pieceDuration)
+                    segments.add(StorySegment(nextSegmentId++, videoIndex, video.name, start, end))
+                }
+            }
+        }
+        restoreNormalStoryboardSlots()
+        adapter.clearSelection(); adapter.clearFilter(); adapter.notifyDataSetChanged()
+        val workItems = segments.filter { it.videoIndex >= 0 }
+        for (worker in 0 until 3) {
+            val from = worker * workItems.size / 3
+            val to = (worker + 1) * workItems.size / 3
+            if (from < to) thumbJobs += thumbExecutor.submit {
+                workItems.subList(from, to).forEach { segment ->
+                    if (Thread.currentThread().isInterrupted) return@submit
+                    val bmp = extractThumbnail(videos[segment.videoIndex].uri, segment.startMs)
+                    runOnUiThread { if (!isFinishing && !isDestroyed) { segment.thumbnail = bmp; val i = segments.indexOfFirst { it.id == segment.id }; if (i >= 0) adapter.notifyItemChanged(i) } else bmp?.recycle() }
+                }
+            }
+        }
     }
 
     private fun buildInterface() {
@@ -98,6 +191,8 @@ class MainActivity : ComponentActivity() {
         val topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
         topBar.addView(toolButton("Import\nVideos", 76, 72) { pickVideos.launch(arrayOf("video/*")) })
         topBar.addView(toolButton("Save /\nExport", 76, 72) { showExportMode() })
+        topBar.addView(toolButton("Share", 68, 72) { shareSelectedVideo() })
+        topBar.addView(toolButton("Open With", 78, 72) { openSelectedVideoWith() })
         topBar.addView(toolButton("Delete", 86, 72, red = true) { deleteSelectedSegments() })
         topBar.addView(toolButton("On Video\nText", 76, 72) { comingSoon("Text on video") })
         topBar.addView(toolButton("Make By\nNoise\nBlur • Sharpen", 76, 72) { comingSoon("Image effects") })
@@ -623,6 +718,12 @@ class MainActivity : ComponentActivity() {
     private fun toast(message: String) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show() }
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingVideoIntent(intent)
+    }
+
     override fun onStop() { super.onStop(); player?.pause() }
     override fun onDestroy() {
         thumbJobs.forEach { it.cancel(true) }; thumbExecutor.shutdownNow()
@@ -636,6 +737,7 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
     private val selected = linkedSetOf<Long>()
     private var rangeAnchorId: Long? = null
     private var rangeSelectionArmed = false
+    private var groupToggleMode = false
     private var filteredVideoIndex: Int? = null
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
 
@@ -659,11 +761,11 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
         val columns = (recycler?.layoutManager as? GridLayoutManager)?.spanCount ?: 5
         val availableWidth = recycler?.width?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
         val cellWidth = availableWidth / columns
-        val cellHeight = (cellWidth * 0.72f).toInt().coerceIn((40 * density).toInt(), (110 * density).toInt())
+        val cellHeight = (cellWidth * 0.68f).toInt().coerceAtLeast((42 * density).toInt())
         holder.frame.layoutParams = (holder.frame.layoutParams ?: RecyclerView.LayoutParams(-1, cellHeight)).apply { height = cellHeight }
         if (segment.videoIndex >= 0) {
             val image = ImageView(ctx).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
+                scaleType = ImageView.ScaleType.FIT_CENTER
                 setBackgroundColor(0xFF20395F.toInt())
                 setImageBitmap(segment.thumbnail)
                 contentDescription = segment.videoName
@@ -694,7 +796,14 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
             holder.frame.addView(mark, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         }
         holder.frame.setOnClickListener { handleTap(segment, position, visible) }
-        holder.frame.setOnLongClickListener(null)
+        holder.frame.setOnLongClickListener {
+            if (segment.videoIndex >= 0) {
+                groupToggleMode = true
+                if (!selected.add(segment.id)) selected.remove(segment.id)
+                notifyDataSetChanged()
+                true
+            } else false
+        }
     }
 
     private fun handleTap(segment: StorySegment, position: Int, visible: List<StorySegment>) {
@@ -715,6 +824,7 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
             }
         } else {
             if (!selected.add(segment.id)) selected.remove(segment.id)
+            if (!groupToggleMode) { /* ordinary tap toggles one slide */ }
         }
         notifyDataSetChanged()
     }
@@ -727,7 +837,7 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
     fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
-    fun clearSelection() { selected.clear(); rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
+    fun clearSelection() { selected.clear(); rangeAnchorId = null; rangeSelectionArmed = false; groupToggleMode = false; notifyDataSetChanged() }
     fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; notifyDataSetChanged() }
     fun clearFilter() { filteredVideoIndex = null }
     private var cursorId: Long? = null

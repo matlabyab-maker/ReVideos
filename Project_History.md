@@ -26,3 +26,11 @@
 - اصلاح جریان نام‌گذاری خروجی: فیلد ویرایش فقط نام پایه را می‌گیرد و پسوند `.mp4` هنگام تأیید ذخیره به‌صورت خودکار افزوده می‌شود.
 - نام پیش‌فرض از نام ویدیوی ورودی بدون پسوند به‌علاوه تاریخ `yyyy-MM-dd` ساخته می‌شود.
 - نسخه برنامه به 1.7 و versionCode به 8 ارتقا یافت.
+
+## Version 1.8 — 2026-12-31
+- Added external video intents (VIEW/SEND/SEND_MULTIPLE) and in-app Share/Open With actions.
+- Adjusted storyboard thumbnail scaling for dense column counts.
+- Added automatic initial storyboard creation and concurrent three-worker thumbnail rendering.
+- Added long-press group selection/unselection mode.
+- Retained extension-free filename editing with automatic `.mp4` suffix on save.
+- Export tags, subtitle track muxing, and re-encode export remain pending.

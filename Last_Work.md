@@ -24,3 +24,19 @@
 - نام پیشنهادی از نام ورودی (بدون پسوند) به‌علاوه تاریخ با قالب `yyyy-MM-dd` ساخته می‌شود.
 - هنگام تأیید ذخیره، برنامه پسوند `.mp4` را خودکار به نام پایه اضافه می‌کند و از پسوند تکراری جلوگیری می‌کند.
 - بیلد واقعی Gradle و آزمایش روی دستگاه در این محیط انجام نشده است.
+
+## 2026-12-31 — Version 1.8 source update
+
+Implemented in this source update:
+- Added Android VIEW, SEND and SEND_MULTIPLE intent filters for external video opening/sharing, plus incoming URI handling while the app is running or newly launched.
+- Added Share and Open With controls for the currently selected slide's source video (or active video).
+- Changed storyboard thumbnails to FIT_CENTER and adjusted tile height responsively to prevent the image from being cropped/hidden in dense column layouts.
+- Automatically creates up to 120 initial storyboard segments across imported videos and starts the existing three thumbnail workers immediately.
+- Added long-press group-toggle selection mode; subsequent taps toggle slides, allowing group selection and group unselection.
+- Kept output filename editing extension-free; `.mp4` is appended by the app when saving.
+
+Not implemented / not verified in this update:
+- Writing arbitrary user tags into exported MP4 metadata is not supported by the current Android MediaMuxer implementation.
+- Subtitle tracks are not muxed by the current stream-copy code (it currently maps video/audio tracks only).
+- Re-encode export remains unimplemented; therefore preservation of all audio/subtitle tracks in re-encode is also outstanding.
+- No real Gradle build or device test was run in this environment. Storyboard layout should still be verified on-device at 6–15 columns.
