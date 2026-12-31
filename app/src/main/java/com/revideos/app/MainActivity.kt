@@ -354,11 +354,121 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showVideoInfo() {
-        val video = videos.getOrNull(activeVideoIndex) ?: videos.firstOrNull()
-        if (video == null) { toast("Import a video first"); return }
-        val index = videos.indexOf(video)
-        val details = "Name: ${video.name}\\nDuration: ${formatTime(video.durationMs)}\\nStoryboard pieces: ${segments.count { it.videoIndex == index && it.videoIndex >= 0 }}\\nSource: ${video.uri}"
-        android.app.AlertDialog.Builder(this).setTitle("Video Info").setMessage(details).setPositiveButton("OK", null).show()
+        if (videos.isEmpty()) { toast("Import a video first"); return }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        videos.forEachIndexed { index, video ->
+            val metadata = readVideoMetadata(video.uri)
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xFFF3F1EB.toInt())
+                    setStroke(dp(1), 0xFF9A784E.toInt())
+                    cornerRadius = dp(5).toFloat()
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = "${index + 1}. ${video.name}"
+                textSize = 15f
+                setTextColor(0xFF70451E.toInt())
+                setPadding(0, 0, 0, dp(5))
+            })
+            fun addInfo(label: String, value: String) {
+                val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
+                row.addView(TextView(this).apply { text = "$label :"; textSize = 12f; setTextColor(0xFF80511F.toInt()) })
+                row.addView(TextView(this).apply {
+                    text = value.ifBlank { "Not available" }
+                    textSize = 13f
+                    setTextColor(0xFF20252C.toInt())
+                    setTextIsSelectable(true)
+                })
+                card.addView(row)
+            }
+            addInfo("Name", video.name)
+            addInfo("Date", metadata["date"].orEmpty().ifBlank { readFileModifiedDate(video.uri) })
+            addInfo("Creators", metadata["creators"].orEmpty())
+            addInfo("Tag", metadata["tags"].orEmpty())
+            addInfo("Part", "${segments.count { it.videoIndex == index && it.videoIndex >= 0 }} storyboard pieces")
+            addInfo("Duration", formatTime(video.durationMs))
+            addInfo("Resolution", metadata["resolution"].orEmpty())
+            addInfo("Frame rate", metadata["frameRate"].orEmpty())
+            addInfo("Bitrate", metadata["bitrate"].orEmpty())
+            addInfo("Format", metadata["format"].orEmpty())
+            addInfo("File size", readFileSize(video.uri))
+            addInfo("Rotation", metadata["rotation"].orEmpty())
+            addInfo("Location", metadata["location"].orEmpty())
+            content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+        }
+        val scroll = android.widget.ScrollView(this).apply { isFillViewport = true; addView(content) }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Video Info — All Videos (${videos.size})")
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun readVideoMetadata(uri: Uri): Map<String, String> {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(this, uri)
+            fun value(key: Int): String = retriever.extractMetadata(key)?.trim().orEmpty()
+            val width = value(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val height = value(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val creators = listOf(
+                value(MediaMetadataRetriever.METADATA_KEY_AUTHOR),
+                value(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                value(MediaMetadataRetriever.METADATA_KEY_WRITER),
+                value(MediaMetadataRetriever.METADATA_KEY_COMPOSER)
+            ).filter { it.isNotBlank() }.distinct().joinToString(", ")
+            val tags = listOf(
+                value(MediaMetadataRetriever.METADATA_KEY_GENRE),
+                value(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                value(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            ).filter { it.isNotBlank() }.distinct().joinToString(" • ")
+            mapOf(
+                "date" to value(MediaMetadataRetriever.METADATA_KEY_DATE),
+                "creators" to creators,
+                "tags" to tags,
+                "resolution" to if (width.isNotBlank() && height.isNotBlank()) "${width} × ${height}" else "",
+                "frameRate" to value(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE).let { if (it.isBlank()) "" else "$it fps" },
+                "bitrate" to value(MediaMetadataRetriever.METADATA_KEY_BITRATE).let { if (it.isBlank()) "" else "${it.toLongOrNull()?.div(1000) ?: it} kbps" },
+                "format" to value(MediaMetadataRetriever.METADATA_KEY_MIMETYPE),
+                "rotation" to value(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION).let { if (it.isBlank()) "" else "$it°" },
+                "location" to value(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+            )
+        } catch (_: Exception) {
+            emptyMap()
+        } finally { try { retriever.release() } catch (_: Exception) { } }
+    }
+
+    private fun readFileSize(uri: Uri): String {
+        return try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    val bytes = cursor.getLong(0)
+                    when {
+                        bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+                        bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+                        bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+                        else -> "$bytes bytes"
+                    }
+                } else ""
+            } ?: ""
+        } catch (_: Exception) { "" }
+    }
+
+    private fun readFileModifiedDate(uri: Uri): String {
+        return try {
+            contentResolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DATE_MODIFIED), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    val seconds = cursor.getLong(0)
+                    if (seconds > 0L) java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(seconds * 1000L)) else ""
+                } else ""
+            } ?: ""
+        } catch (_: Exception) { "" }
     }
 
     private fun showAllVideos() {
@@ -502,13 +612,37 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
         val ctx = holder.frame.context
         holder.frame.removeAllViews()
         holder.frame.setBackgroundColor(if (segment.id in selected) 0xFF526C8D.toInt() else 0xFF1A2D4B.toInt())
+        // Responsive tile height prevents narrow columns from cropping the frame away.
+        val density = ctx.resources.displayMetrics.density
+        val recycler = holder.frame.parent as? RecyclerView
+        val columns = (recycler?.layoutManager as? GridLayoutManager)?.spanCount ?: 5
+        val availableWidth = recycler?.width?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
+        val cellWidth = availableWidth / columns
+        val cellHeight = (cellWidth * 0.72f).toInt().coerceIn((40 * density).toInt(), (110 * density).toInt())
+        holder.frame.layoutParams = (holder.frame.layoutParams ?: RecyclerView.LayoutParams(-1, cellHeight)).apply { height = cellHeight }
         if (segment.videoIndex >= 0) {
-            val image = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(0xFF20395F.toInt()); setImageBitmap(segment.thumbnail) }
+            val image = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(0xFF20395F.toInt())
+                setImageBitmap(segment.thumbnail)
+                contentDescription = segment.videoName
+            }
             holder.frame.addView(image, FrameLayout.LayoutParams(-1, -1))
             if (segment.thumbnail == null) {
-                val loading = TextView(ctx).apply { text = "…"; textSize = 26f; gravity = Gravity.CENTER; setTextColor(0xFFB9C9E0.toInt()) }
+                val loading = TextView(ctx).apply { text = "…"; textSize = 22f; gravity = Gravity.CENTER; setTextColor(0xFFB9C9E0.toInt()) }
                 holder.frame.addView(loading, FrameLayout.LayoutParams(-1, -1))
             }
+            // Overlay the play glyph while leaving the extracted frame visible beneath it.
+            val play = TextView(ctx).apply {
+                text = "▶"
+                textSize = if (cellWidth / density < 58f) 13f else 20f
+                gravity = Gravity.CENTER
+                setTextColor(0xFFE5F0FF.toInt())
+                setShadowLayer(3f, 1f, 1f, 0xFF000000.toInt())
+                setBackgroundColor(0x55304058)
+            }
+            val playSize = (cellHeight * 0.58f).toInt().coerceAtLeast((22 * density).toInt())
+            holder.frame.addView(play, FrameLayout.LayoutParams(playSize, playSize, Gravity.CENTER))
         }
         val number = TextView(ctx).apply { text = "${position + 1}"; textSize = 10f; setTextColor(-1); setPadding(3, 0, 3, 1); setBackgroundColor(0x99000000.toInt()) }
         holder.frame.addView(number, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
