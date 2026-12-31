@@ -38,3 +38,10 @@ Build and on-device verification are still required; this environment does not h
 - Makes slide number/time overlays compact and translucent, sized to their text.
 - Moves compact playback controls below the video frame and removes the large overlay controller.
 - Vertical swipe on the left half adjusts screen brightness; vertical swipe on the right half adjusts media volume; tap toggles playback.
+
+
+## Version 1.12 player controls
+- Left-half vertical swipe changes video-only brightness using an overlay; Android screen brightness is not changed.
+- Right-half vertical swipe changes the active ExoPlayer volume; Android device/media volume is not changed.
+- Swipe up increases and swipe down decreases the relevant player setting. Tap toggles playback.
+- The pink FIRST badge and compact per-label overlays are retained.

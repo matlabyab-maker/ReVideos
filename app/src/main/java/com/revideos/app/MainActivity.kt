@@ -62,6 +62,8 @@ class MainActivity : ComponentActivity() {
     private var gestureStartValue = 0f
     private var gestureSide = 0
     private var gestureChanged = false
+    private var playerBrightness = 1f
+    private var playerVolume = 1f
     private val normalStoryboardSlots = 120
 
     private enum class ExportMode { COPY, REENCODE }
@@ -242,21 +244,24 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
         }
         previewFrame.addView(emptyLabel, FrameLayout.LayoutParams(-1, -1))
+        // This overlay changes only the displayed video brightness; it never
+        // changes the Android device/window screen brightness.
+        val playerBrightnessOverlay = View(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            alpha = 0f
+            isClickable = false
+        }
+        previewFrame.addView(playerBrightnessOverlay, FrameLayout.LayoutParams(-1, -1))
         val gestureOverlay = View(this).apply {
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
             isClickable = true
             setOnTouchListener { view, event ->
-                val audio = getSystemService(AUDIO_SERVICE) as AudioManager
-                val maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                 when (event.actionMasked) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         gestureStartY = event.y
                         gestureSide = if (event.x < view.width / 2f) 0 else 1
                         gestureChanged = false
-                        gestureStartValue = if (gestureSide == 0) {
-                            val current = window.attributes.screenBrightness
-                            if (current < 0f) 0.5f else current
-                        } else audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                        gestureStartValue = if (gestureSide == 0) playerBrightness else playerVolume
                         true
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
@@ -265,12 +270,11 @@ class MainActivity : ComponentActivity() {
                         if (gestureChanged) {
                             val fraction = (delta / view.height.coerceAtLeast(1).toFloat()) * 1.8f
                             if (gestureSide == 0) {
-                                val attrs = window.attributes
-                                attrs.screenBrightness = (gestureStartValue + fraction).coerceIn(0.02f, 1f)
-                                window.attributes = attrs
+                                playerBrightness = (gestureStartValue + fraction).coerceIn(0.08f, 1f)
+                                playerBrightnessOverlay.alpha = 1f - playerBrightness
                             } else {
-                                val value = (gestureStartValue + fraction * maxVolume).toInt().coerceIn(0, maxVolume)
-                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
+                                playerVolume = (gestureStartValue + fraction).coerceIn(0f, 1f)
+                                player?.volume = playerVolume
                             }
                         }
                         true
@@ -1032,7 +1036,7 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
         holder.frame.addView(time, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         if (segment.id in selected) {
             val mark = TextView(ctx).apply { text = "✓"; textSize = 14f; setTextColor(-1); setPadding(4, 0, 4, 0); setBackgroundColor(0xCC16834A.toInt()) }
-            holder.frame.addView(mark, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+            holder.frame.addView(mark, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END))
         }
         holder.frame.setOnClickListener { handleTap(segment, position, visible) }
         holder.frame.setOnLongClickListener {

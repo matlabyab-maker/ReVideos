@@ -75,3 +75,13 @@ Verification:
 - Added in-player vertical swipe controls: swipe upward/downward on the left half to adjust screen brightness, and on the right half to adjust media volume. A simple tap toggles playback.
 - Version updated to 1.11 / versionCode 12.
 - Android Gradle build and on-device gesture/layout verification are still required.
+
+
+## 2026-12-31 — Version 1.12
+
+- Separated player-only picture brightness from Android device screen brightness: vertical swipe on the left half now changes a black dimming overlay above the video only.
+- Separated player-only audio volume from Android device/media volume: vertical swipe on the right half now changes the active ExoPlayer instance's volume only.
+- Swipe up increases the respective player value; swipe down decreases it. A simple tap toggles playback.
+- Kept the FIRST pink badge on the first remaining storyboard segment of each source video and compact text-sized overlays; moved the selection checkmark to bottom-right so it does not overlap the timestamp.
+- Version updated to 1.12 / versionCode 12.
+- Build and on-device verification are still required.
