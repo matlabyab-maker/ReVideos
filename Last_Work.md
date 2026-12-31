@@ -85,3 +85,14 @@ Verification:
 - Kept the FIRST pink badge on the first remaining storyboard segment of each source video and compact text-sized overlays; moved the selection checkmark to bottom-right so it does not overlap the timestamp.
 - Version updated to 1.12 / versionCode 12.
 - Build and on-device verification are still required.
+
+
+## Version 1.13 — source corrections
+
+- Removed the in-app Share and Open With buttons and their actions. External VIEW/SEND/SEND_MULTIPLE video intake remains in AndroidManifest and incoming-intent handling.
+- Added a dedicated clickable Play overlay on each real storyboard tile. Tapping the play symbol starts the corresponding source video at that segment's start time; tapping the rest of the tile retains the existing selection behavior.
+- Version updated to 1.13 / versionCode 13.
+
+Not completed in this source update: writing the shared Auto Tag into exported MP4 metadata, subtitle-track muxing, and real Re-encode. The current MediaMuxer path cannot write arbitrary MP4 metadata tags or subtitle tracks. These must not be reported as implemented.
+
+Build status: source update only; Android Gradle build and device verification have not been run in this environment.

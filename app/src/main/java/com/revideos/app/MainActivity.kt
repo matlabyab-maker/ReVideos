@@ -93,7 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildInterface()
-        adapter = StoryboardAdapter(segments)
+        adapter = StoryboardAdapter(segments) { segment -> playSegment(segment) }
         grid.adapter = adapter
         restoreNormalStoryboardSlots()
         updateEmptyState()
@@ -132,26 +132,6 @@ class MainActivity : ComponentActivity() {
         val index = segments.firstOrNull { it.id in selected && it.videoIndex >= 0 }?.videoIndex
             ?: activeVideoIndex.takeIf { it >= 0 }
         return videos.getOrNull(index ?: -1)
-    }
-
-    private fun shareSelectedVideo() {
-        val video = selectedSourceVideo() ?: run { toast("Select a slide or play a video first"); return }
-        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "video/*"
-            putExtra(android.content.Intent.EXTRA_STREAM, video.uri)
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        startActivity(android.content.Intent.createChooser(send, "Share video"))
-    }
-
-    private fun openSelectedVideoWith() {
-        val video = selectedSourceVideo() ?: run { toast("Select a slide or play a video first"); return }
-        val view = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-            setDataAndType(video.uri, "video/*")
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try { startActivity(android.content.Intent.createChooser(view, "Open video with")) }
-        catch (_: Exception) { toast("No compatible video app found") }
     }
 
     private fun createInitialStoryboard() {
@@ -198,8 +178,6 @@ class MainActivity : ComponentActivity() {
         val topBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
         topBar.addView(toolButton("Import\nVideos", 76, 72) { pickVideos.launch(arrayOf("video/*")) })
         topBar.addView(toolButton("Save /\nExport", 76, 72) { showExportMode() })
-        topBar.addView(toolButton("Share", 68, 72) { shareSelectedVideo() })
-        topBar.addView(toolButton("Open With", 78, 72) { openSelectedVideoWith() })
         topBar.addView(toolButton("Delete", 86, 72, red = true) { deleteSelectedSegments() })
         topBar.addView(toolButton("On Video\nText", 76, 72) { comingSoon("Text on video") })
         topBar.addView(toolButton("Make By\nNoise\nBlur • Sharpen", 76, 72) { comingSoon("Image effects") })
@@ -949,7 +927,10 @@ private class StoryboardScrollbar(
     }
 }
 
-private class StoryboardAdapter(private val items: MutableList<StorySegment>) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
+private class StoryboardAdapter(
+    private val items: MutableList<StorySegment>,
+    private val onPlaySegment: (StorySegment) -> Unit
+) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
     private val selected = linkedSetOf<Long>()
     private var rangeAnchorId: Long? = null
     private var rangeSelectionArmed = false
@@ -1001,6 +982,10 @@ private class StoryboardAdapter(private val items: MutableList<StorySegment>) : 
                 setBackgroundColor(0x55304058)
             }
             val playSize = (cellHeight * 0.58f).toInt().coerceAtLeast((22 * density).toInt())
+            play.isClickable = true
+            play.isFocusable = true
+            play.contentDescription = "Play ${segment.videoName} from ${format(segment.startMs)}"
+            play.setOnClickListener { onPlaySegment(segment) }
             holder.frame.addView(play, FrameLayout.LayoutParams(playSize, playSize, Gravity.CENTER))
         }
         val firstForVideo = segment.videoIndex >= 0 && items.firstOrNull { it.videoIndex == segment.videoIndex }?.id == segment.id

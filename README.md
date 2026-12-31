@@ -45,3 +45,10 @@ Build and on-device verification are still required; this environment does not h
 - Right-half vertical swipe changes the active ExoPlayer volume; Android device/media volume is not changed.
 - Swipe up increases and swipe down decreases the relevant player setting. Tap toggles playback.
 - The pink FIRST badge and compact per-label overlays are retained.
+
+
+## Version 1.13 source corrections
+- Removed in-app Share and Open With controls while retaining external video intake.
+- Made each storyboard Play glyph launch its source video at the segment start; tapping elsewhere on the tile retains selection behavior.
+- Auto Tag metadata writing, subtitle muxing and true re-encode are still not implemented.
+- Android build and device verification remain required.
