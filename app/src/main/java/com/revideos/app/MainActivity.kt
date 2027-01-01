@@ -1036,7 +1036,7 @@ class MainActivity : ComponentActivity() {
         .replace("\"", "&quot;").replace("'", "&apos;")
 
     private fun needsChunkOffsetCorrection(isoFile: IsoFile): Boolean {
-        if (Path.getPath(isoFile, "moov[0]/mvex[0]") != null) return false
+        if (Path.getPath<org.mp4parser.Box>(isoFile, "moov[0]/mvex[0]") != null) return false
         for (box in isoFile.boxes) {
             if (box.type == "moov") return true
             if (box.type == "mdat") return false
