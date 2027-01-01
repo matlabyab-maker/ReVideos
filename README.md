@@ -1,4 +1,4 @@
-# ReVideos 1.25
+# ReVideos 1.26
 
 Current update:
 - Auto Tag is stored only in MP4 metadata, not in the output filename. The same value is written to the standard Comment field and an XML metadata property named `com.revideos.autotag`.
@@ -53,3 +53,9 @@ Build and device verification are still required. This editing environment does 
 - Supports dynamic column changes from 1 to 15 without relying on stale screen-width calculations.
 - `CENTER_CROP` remains in place so thumbnail images fill their cells.
 - Source change only; build and device verification are still required.
+
+
+## Version 1.26 — requested corrections
+- The First badge background remains pink; only the blinking "First" text is yellow.
+- Long-pressing a selected storyboard slide now deselects only that slide, not the entire selected range or neighbouring selected slides.
+- Tapping Auto tag opens its settings dialog. The dialog has separate fields for manually added text and text used in automatic mode, plus an enable checkbox. Both user-provided text values are included in the generated metadata tag when non-empty.

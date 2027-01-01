@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
     private var slidePlaybackArmed = false
     private var autoTagEnabled = false
     private var autoTagCustomText = ""
+    private var autoTagAutomaticText = ""
     private var pendingAutoTagValue: String? = null
     private val normalStoryboardSlots = 120
 
@@ -354,10 +355,8 @@ class MainActivity : ComponentActivity() {
         }
         addStoryboardTool("All\nVideos") { showAllVideos() }
         val autoTagButton = toolButton("Auto tag", 78, 60) {
-            autoTagEnabled = !autoTagEnabled
-            toast(if (autoTagEnabled) "Auto tag enabled" else "Auto tag disabled")
+            showAutoTagSettings()
         }
-        autoTagButton.setOnLongClickListener { showAutoTagSettings(); true }
         storyboardBar.addView(autoTagButton, LinearLayout.LayoutParams(dp(78), dp(60)))
         addStoryboardTool("All\nView") { adapter.clearFilter(); adapter.notifyDataSetChanged() }
         storyboardScroll.addView(storyboardBar, ViewGroup.LayoutParams(-2, -1))
@@ -848,20 +847,36 @@ class MainActivity : ComponentActivity() {
 
     private fun showAutoTagSettings() {
         val enabled = android.widget.CheckBox(this).apply {
-            text = "Enable Auto tag"
+            text = "Enable Auto tag for exports"
             isChecked = autoTagEnabled
         }
-        val input = EditText(this).apply {
+        val customLabel = TextView(this).apply {
+            text = "Text to add manually"
+            textSize = 14f
+        }
+        val customInput = EditText(this).apply {
             setSingleLine(true)
-            hint = "Optional custom text"
+            hint = "Optional text to append to the tag"
             setText(autoTagCustomText)
+        }
+        val automaticLabel = TextView(this).apply {
+            text = "Text to use in automatic mode"
+            textSize = 14f
+        }
+        val automaticInput = EditText(this).apply {
+            setSingleLine(true)
+            hint = "Enter/select the text for Auto tag"
+            setText(autoTagAutomaticText)
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = dp(20)
-            setPadding(pad, dp(8), pad, 0)
+            setPadding(pad, dp(8), pad, dp(4))
             addView(enabled, LinearLayout.LayoutParams(-1, dp(44)))
-            addView(input, LinearLayout.LayoutParams(-1, dp(52)))
+            addView(customLabel, LinearLayout.LayoutParams(-1, dp(28)))
+            addView(customInput, LinearLayout.LayoutParams(-1, dp(52)))
+            addView(automaticLabel, LinearLayout.LayoutParams(-1, dp(32)))
+            addView(automaticInput, LinearLayout.LayoutParams(-1, dp(52)))
         }
         android.app.AlertDialog.Builder(this)
             .setTitle("Auto tag settings")
@@ -869,7 +884,8 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 autoTagEnabled = enabled.isChecked
-                autoTagCustomText = input.text.toString().trim()
+                autoTagCustomText = customInput.text.toString().trim()
+                autoTagAutomaticText = automaticInput.text.toString().trim()
                 toast(if (autoTagEnabled) "Auto tag enabled" else "Auto tag disabled")
             }
             .show()
@@ -886,7 +902,9 @@ class MainActivity : ComponentActivity() {
         }
         val code = String.format(java.util.Locale.US, "%03d", java.security.SecureRandom().nextInt(1000))
         val base = "${sourcePart}_$code"
-        return if (autoTagCustomText.isBlank()) base else "${autoTagCustomText.trim()}_$base"
+        val parts = listOf(autoTagAutomaticText.trim(), autoTagCustomText.trim())
+            .filter { it.isNotBlank() }
+        return if (parts.isEmpty()) base else "${parts.joinToString("_")}_$base"
     }
 
     /** The editable field contains only the base name; the selected output extension is appended by the app. */
@@ -1446,7 +1464,7 @@ private class StoryboardAdapter(
             holder.frame.addView(image, FrameLayout.LayoutParams(-1, -1))
         }
         val firstForVideo = segment.videoIndex >= 0 && items.firstOrNull { it.videoIndex == segment.videoIndex }?.id == segment.id
-        // The marker remains steady; only the brown "First" label blinks.
+        // The pink marker remains steady; only the yellow "First" label blinks.
         if (firstForVideo) {
             val marker = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1459,7 +1477,7 @@ private class StoryboardAdapter(
             val firstLabel = TextView(ctx).apply {
                 text = "First"
                 textSize = 9f
-                setTextColor(0xFF704214.toInt())
+                setTextColor(0xFFFFEB3B.toInt())
                 gravity = Gravity.CENTER
                 setPadding((2f * density).toInt(), 0, (2f * density).toInt(), 0)
             }
@@ -1538,23 +1556,10 @@ private class StoryboardAdapter(
             return
         }
 
-        // Long-pressing any member of the latest selected group removes that
-        // complete range, including its first and last slides.
-        if (target.id in lastGroupIds && lastGroupIds.isNotEmpty()) {
-            lastGroupIds.forEach { selected.remove(it) }
-            resetLastGroup()
-            notifyDataSetChanged()
-            return
-        }
-
-        // If the long-pressed slide belongs to another already-selected run,
-        // remove that whole contiguous run rather than requiring a preliminary tap.
+        // Long-pressing a selected slide deselects only that exact slide.
+        // Neighbouring slides and the rest of a previously selected range stay selected.
         if (target.id in selected) {
-            var from = targetIndex
-            var to = targetIndex
-            while (from > 0 && visible[from - 1].id in selected) from--
-            while (to < visible.lastIndex && visible[to + 1].id in selected) to++
-            for (i in from..to) selected.remove(visible[i].id)
+            selected.remove(target.id)
             resetLastGroup()
             notifyDataSetChanged()
             return

@@ -1,0 +1,10 @@
+# ReVideos 1.26 — Changes
+
+- Keep the First marker background pink and change only the blinking First text to yellow.
+- Long-pressing a selected slide deselects only that slide; other selected slides remain selected.
+- Tapping Auto tag opens the settings dialog.
+- The dialog provides separate fields for manually added text and the text used in automatic mode, plus an enable checkbox.
+- Both non-empty user text fields are included in the generated MP4 metadata tag, separated by underscores.
+- Version: 1.26 (versionCode 26).
+
+Build and device verification are still required.
