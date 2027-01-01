@@ -104,3 +104,12 @@ Partial implementation of the requested storyboard interaction changes: removed 
 - لمس هر اسلاید واقعی اکنون مستقیماً ویدیوی منبع همان اسلاید را از زمان شروع آن پخش می‌کند؛ منطق انتخاب/لغو انتخاب اسلاید در Adapter حفظ شده است.
 - نسخه برنامه به 1.16 و versionCode به 16 ارتقا یافت.
 - سورس اصلاح شد؛ بیلد Gradle و آزمایش روی دستگاه در این محیط انجام نشده است.
+
+
+## ReVideos 1.23 — Selection, playback and responsiveness fixes
+- Fixed range selection/deselection using the first slide's toggled state as the target for the inclusive range.
+- Fixed first Play activation so it arms slide playback without unexpectedly pausing the currently playing source video.
+- Slide playback now seeks within the active source or switches to the selected slide's source and starts at its segment time.
+- Moved video metadata and duration reads off the UI thread. Video Info metadata and file-size reads also run in the background.
+- Reduced thumbnail decode dimensions and worker count; cancelled pink-bar animators on holder rebind/recycle to reduce memory and UI pressure.
+- Build and device performance verification remain required.

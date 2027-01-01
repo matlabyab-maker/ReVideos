@@ -50,7 +50,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var adapter: StoryboardAdapter
     private val videos = mutableListOf<VideoEntry>()
     private val segments = mutableListOf<StorySegment>()
-    private val thumbExecutor = Executors.newFixedThreadPool(3)
+    private val thumbExecutor = Executors.newFixedThreadPool(2)
+    private val metadataExecutor = Executors.newSingleThreadExecutor()
     private val thumbJobs = mutableListOf<Future<*>>()
     private var nextSegmentId = 1L
     private var activeVideoIndex = -1
@@ -77,20 +78,27 @@ class MainActivity : ComponentActivity() {
 
     private val pickVideos = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
-        var added = 0
-        uris.forEach { uri ->
+        val known = videos.map { it.uri }.toMutableSet()
+        val newUris = uris.filter { known.add(it) }
+        newUris.forEach { uri ->
             try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-            if (videos.none { it.uri == uri }) {
-                val name = queryDisplayName(uri) ?: "Video ${videos.size + 1}"
-                val duration = readDuration(uri)
-                videos.add(VideoEntry(uri, name, duration))
-                added++
+        }
+        if (newUris.isEmpty()) { toast("These videos are already imported"); return@registerForActivityResult }
+        val firstIndex = videos.size
+        metadataExecutor.execute {
+            val entries = newUris.mapIndexed { offset, uri ->
+                val name = queryDisplayName(uri) ?: "Video ${firstIndex + offset + 1}"
+                VideoEntry(uri, name, readDuration(uri))
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                videos.addAll(entries)
+                updateEmptyState()
+                if (player == null && videos.isNotEmpty()) playVideo(0, 0L)
+                createInitialStoryboard()
+                toast("${entries.size} video(s) imported; storyboard is rendering in the background.")
             }
         }
-        updateEmptyState()
-        if (player == null && videos.isNotEmpty()) playVideo(0, 0L)
-        if (added > 0) createInitialStoryboard()
-        Toast.makeText(this, "$added video(s) imported; initial storyboard rendering started.", Toast.LENGTH_LONG).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -115,18 +123,25 @@ class MainActivity : ComponentActivity() {
                 list?.let { incomingUris.addAll(it) }
             }
         }
-        var added = 0
-        incomingUris.forEach { uri ->
+        val known = videos.map { it.uri }.toMutableSet()
+        val newUris = incomingUris.filter { known.add(it) }
+        newUris.forEach { uri ->
             try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
-            if (videos.none { it.uri == uri }) {
-                videos.add(VideoEntry(uri, queryDisplayName(uri) ?: "Video ${videos.size + 1}", readDuration(uri)))
-                added++
-            }
         }
-        if (added > 0) {
-            updateEmptyState()
-            if (player == null) playVideo(videos.lastIndex, 0L)
-            createInitialStoryboard()
+        if (newUris.isNotEmpty()) {
+            val firstIndex = videos.size
+            metadataExecutor.execute {
+            val entries = newUris.mapIndexed { offset, uri ->
+                VideoEntry(uri, queryDisplayName(uri) ?: "Video ${firstIndex + offset + 1}", readDuration(uri))
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                videos.addAll(entries)
+                updateEmptyState()
+                if (player == null) playVideo(videos.lastIndex, 0L)
+                createInitialStoryboard()
+            }
+            }
         }
     }
 
@@ -161,9 +176,9 @@ class MainActivity : ComponentActivity() {
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.clearFilter(); adapter.notifyDataSetChanged()
         val workItems = segments.filter { it.videoIndex >= 0 }
-        for (worker in 0 until 3) {
-            val from = worker * workItems.size / 3
-            val to = (worker + 1) * workItems.size / 3
+        for (worker in 0 until 2) {
+            val from = worker * workItems.size / 2
+            val to = (worker + 1) * workItems.size / 2
             if (from < to) thumbJobs += thumbExecutor.submit {
                 workItems.subList(from, to).forEach { segment ->
                     if (Thread.currentThread().isInterrupted) return@submit
@@ -443,11 +458,11 @@ class MainActivity : ComponentActivity() {
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.clearFilter(); adapter.notifyDataSetChanged(); updateEmptyState()
         val workItems = segments.filter { it.videoIndex >= 0 }
-        for (worker in 0 until 3) {
+        for (worker in 0 until 2) {
             // Divide the storyboard into three contiguous ranges whose sizes
             // differ by at most one item, then process all ranges concurrently.
-            val from = worker * workItems.size / 3
-            val to = (worker + 1) * workItems.size / 3
+            val from = worker * workItems.size / 2
+            val to = (worker + 1) * workItems.size / 2
             if (from >= to) continue
             thumbJobs += thumbExecutor.submit {
                 for (segment in workItems.subList(from, to)) {
@@ -463,14 +478,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        toast("Created ${segments.size} storyboard pieces using 3 thumbnail workers")
+        toast("Created ${segments.size} storyboard pieces; thumbnails are loading in the background")
     }
 
     private fun extractThumbnail(uri: Uri, timeMs: Long): Bitmap? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(this, uri)
-            retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val timeUs = timeMs.coerceAtLeast(0L) * 1000L
+            val frame = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                retriever.getScaledFrameAtTime(
+                    timeUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    320,
+                    200
+                )
+            } else {
+                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+            if (frame != null && (frame.width > 360 || frame.height > 240)) {
+                val ratio = minOf(360f / frame.width, 240f / frame.height, 1f)
+                val scaled = Bitmap.createScaledBitmap(
+                    frame,
+                    (frame.width * ratio).toInt().coerceAtLeast(1),
+                    (frame.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (scaled !== frame) frame.recycle()
+                scaled
+            } else frame
         } catch (_: Exception) { null } finally { try { retriever.release() } catch (_: Exception) { } }
     }
 
@@ -481,17 +517,35 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun playSegment(segment: StorySegment) {
-        playVideo(segment.videoIndex, segment.startMs)
+        if (!slidePlaybackArmed || segment.videoIndex < 0) return
+        val video = videos.getOrNull(segment.videoIndex) ?: return
+        val previousVideoIndex = activeVideoIndex
+        val p = player ?: ExoPlayer.Builder(this).build().also {
+            player = it
+            playerView.player = it
+        }
+        if (p.currentMediaItem != null && previousVideoIndex == segment.videoIndex && p.playbackState != Player.STATE_IDLE) {
+            p.seekTo(segment.startMs.coerceAtLeast(0L))
+            p.play()
+        } else {
+            p.setMediaItem(MediaItem.fromUri(video.uri), segment.startMs.coerceAtLeast(0L))
+            p.prepare()
+            p.play()
+        }
+        activeVideoIndex = segment.videoIndex
+        emptyLabel.visibility = View.GONE
     }
 
     private fun playVideo(index: Int, startMs: Long) {
         val video = videos.getOrNull(index) ?: return
         activeVideoIndex = index
-        if (player == null) player = ExoPlayer.Builder(this).build().also { playerView.player = it }
-        player?.setMediaItem(MediaItem.fromUri(video.uri))
-        player?.prepare()
-        player?.seekTo(startMs)
-        player?.playWhenReady = true
+        val p = player ?: ExoPlayer.Builder(this).build().also {
+            player = it
+            playerView.player = it
+        }
+        p.setMediaItem(MediaItem.fromUri(video.uri), startMs.coerceAtLeast(0L))
+        p.prepare()
+        p.playWhenReady = true
         emptyLabel.visibility = View.GONE
     }
 
@@ -541,59 +595,77 @@ class MainActivity : ComponentActivity() {
 
     private fun showVideoInfo() {
         if (videos.isEmpty()) { toast("Import a video first"); return }
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-        videos.forEachIndexed { index, video ->
-            val metadata = readVideoMetadata(video.uri)
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), dp(9), dp(10), dp(9))
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(0xFFF3F1EB.toInt())
-                    setStroke(dp(1), 0xFF9A784E.toInt())
-                    cornerRadius = dp(5).toFloat()
+        val snapshot = videos.toList()
+        val loading = android.app.AlertDialog.Builder(this)
+            .setTitle("Video Info")
+            .setMessage("Reading video information…")
+            .setNegativeButton("Close", null)
+            .create()
+        loading.show()
+        metadataExecutor.execute {
+            val records = snapshot.mapIndexed { index, video ->
+                val metadata = readVideoMetadata(video.uri)
+                val date = metadata["date"].orEmpty().ifBlank { readFileModifiedDate(video.uri) }
+                val size = readFileSize(video.uri)
+                Triple(video, metadata + mapOf("resolvedDate" to date, "resolvedSize" to size), index)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !loading.isShowing) return@runOnUiThread
+                loading.dismiss()
+                val content = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
                 }
+                records.forEach { (video, metadata, index) ->
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(10), dp(9), dp(10), dp(9))
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            setColor(0xFFF3F1EB.toInt())
+                            setStroke(dp(1), 0xFF9A784E.toInt())
+                            cornerRadius = dp(5).toFloat()
+                        }
+                    }
+                    card.addView(TextView(this).apply {
+                        text = "${index + 1}. ${video.name}"
+                        textSize = 15f
+                        setTextColor(0xFF70451E.toInt())
+                        setPadding(0, 0, 0, dp(5))
+                    })
+                    fun addInfo(label: String, value: String) {
+                        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
+                        row.addView(TextView(this).apply { text = "$label :"; textSize = 12f; setTextColor(0xFF80511F.toInt()) })
+                        row.addView(TextView(this).apply {
+                            text = value.ifBlank { "Not available" }
+                            textSize = 13f
+                            setTextColor(0xFF20252C.toInt())
+                            setTextIsSelectable(true)
+                        })
+                        card.addView(row)
+                    }
+                    addInfo("Name", video.name)
+                    addInfo("Date", metadata["resolvedDate"].orEmpty())
+                    addInfo("Creators", metadata["creators"].orEmpty())
+                    addInfo("Tag", metadata["tags"].orEmpty())
+                    addInfo("Part", "${segments.count { it.videoIndex == index && it.videoIndex >= 0 }} storyboard pieces")
+                    addInfo("Duration", formatTime(video.durationMs))
+                    addInfo("Resolution", metadata["resolution"].orEmpty())
+                    addInfo("Frame rate", metadata["frameRate"].orEmpty())
+                    addInfo("Bitrate", metadata["bitrate"].orEmpty())
+                    addInfo("Format", metadata["format"].orEmpty())
+                    addInfo("File size", metadata["resolvedSize"].orEmpty())
+                    addInfo("Rotation", metadata["rotation"].orEmpty())
+                    addInfo("Location", metadata["location"].orEmpty())
+                    content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
+                }
+                val scroll = android.widget.ScrollView(this).apply { isFillViewport = true; addView(content) }
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Video Info — All Videos (${snapshot.size})")
+                    .setView(scroll)
+                    .setPositiveButton("Close", null)
+                    .show()
             }
-            card.addView(TextView(this).apply {
-                text = "${index + 1}. ${video.name}"
-                textSize = 15f
-                setTextColor(0xFF70451E.toInt())
-                setPadding(0, 0, 0, dp(5))
-            })
-            fun addInfo(label: String, value: String) {
-                val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
-                row.addView(TextView(this).apply { text = "$label :"; textSize = 12f; setTextColor(0xFF80511F.toInt()) })
-                row.addView(TextView(this).apply {
-                    text = value.ifBlank { "Not available" }
-                    textSize = 13f
-                    setTextColor(0xFF20252C.toInt())
-                    setTextIsSelectable(true)
-                })
-                card.addView(row)
-            }
-            addInfo("Name", video.name)
-            addInfo("Date", metadata["date"].orEmpty().ifBlank { readFileModifiedDate(video.uri) })
-            addInfo("Creators", metadata["creators"].orEmpty())
-            addInfo("Tag", metadata["tags"].orEmpty())
-            addInfo("Part", "${segments.count { it.videoIndex == index && it.videoIndex >= 0 }} storyboard pieces")
-            addInfo("Duration", formatTime(video.durationMs))
-            addInfo("Resolution", metadata["resolution"].orEmpty())
-            addInfo("Frame rate", metadata["frameRate"].orEmpty())
-            addInfo("Bitrate", metadata["bitrate"].orEmpty())
-            addInfo("Format", metadata["format"].orEmpty())
-            addInfo("File size", readFileSize(video.uri))
-            addInfo("Rotation", metadata["rotation"].orEmpty())
-            addInfo("Location", metadata["location"].orEmpty())
-            content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(9) })
         }
-        val scroll = android.widget.ScrollView(this).apply { isFillViewport = true; addView(content) }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Video Info — All Videos (${videos.size})")
-            .setView(scroll)
-            .setPositiveButton("Close", null)
-            .show()
     }
 
     private fun readVideoMetadata(uri: Uri): Map<String, String> {
@@ -881,7 +953,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun armSlidePlaybackAndToggle() {
-        slidePlaybackArmed = true
+        if (!slidePlaybackArmed) {
+            slidePlaybackArmed = true
+            val p = player
+            if (p == null) {
+                if (videos.isNotEmpty()) playVideo(0, 0L) else toast("Import a video first")
+            } else {
+                p.play()
+            }
+            toast("Slide playback enabled")
+            return
+        }
         togglePlayback()
     }
 
@@ -905,7 +987,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() { super.onStop(); player?.pause() }
     override fun onDestroy() {
-        thumbJobs.forEach { it.cancel(true) }; thumbExecutor.shutdownNow()
+        thumbJobs.forEach { it.cancel(true) }; thumbExecutor.shutdownNow(); metadataExecutor.shutdownNow()
         playerView.player = null; player?.release(); player = null
         exportExecutor.shutdown()
         super.onDestroy()
@@ -1066,7 +1148,9 @@ private class StoryboardAdapter(
     private var filteredVideoIndex: Int? = null
     // The most recently tapped slide is the first endpoint for a long-press range.
     private var rangeAnchorId: Long? = null
-    class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
+    class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame) {
+        var pinkAnimator: android.animation.ObjectAnimator? = null
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SegmentHolder {
         // Derive each tile's height from the width actually assigned by
@@ -1085,6 +1169,8 @@ private class StoryboardAdapter(
         val visible = visibleItems()
         val segment = visible.getOrNull(position) ?: return
         val ctx = holder.frame.context
+        holder.pinkAnimator?.cancel()
+        holder.pinkAnimator = null
         holder.frame.removeAllViews()
         holder.frame.setBackgroundColor(if (segment.id in selected) 0xFF526C8D.toInt() else 0xFF1A2D4B.toInt())
         // The tile view measures itself from its real allocated width.
@@ -1118,8 +1204,8 @@ private class StoryboardAdapter(
                 alpha = 0.30f // Very translucent while retaining a visible pink marker.
             }
             // Soft, continuous blinking: the marker stays translucent and text-free.
-            android.animation.ObjectAnimator.ofFloat(pinkBar, View.ALPHA, 0.08f, 0.48f).apply {
-                duration = 700L
+            holder.pinkAnimator = android.animation.ObjectAnimator.ofFloat(pinkBar, View.ALPHA, 0.08f, 0.48f).apply {
+                duration = 1100L
                 repeatCount = android.animation.ValueAnimator.INFINITE
                 repeatMode = android.animation.ValueAnimator.REVERSE
                 start()
@@ -1149,16 +1235,15 @@ private class StoryboardAdapter(
         }
     }
 
+    private var rangeTargetSelected: Boolean? = null
+
     private fun handleTap(segment: StorySegment) {
         if (segment.videoIndex < 0) return
-        // A normal tap marks the first endpoint. If it was already selected,
-        // keep it selected so a previously selected first slide is valid too.
-        if (rangeAnchorId == null) {
-            selected.add(segment.id)
-        } else {
-            if (!selected.add(segment.id)) selected.remove(segment.id)
-        }
+        // Every ordinary tap toggles this slide and records the resulting state.
+        // A following long-press applies that same state to the complete range.
+        if (!selected.add(segment.id)) selected.remove(segment.id)
         rangeAnchorId = segment.id
+        rangeTargetSelected = segment.id in selected
         notifyDataSetChanged()
         onPlaySegment(segment)
     }
@@ -1169,30 +1254,35 @@ private class StoryboardAdapter(
         val anchorIndex = visible.indexOfFirst { it.id == rangeAnchorId }
         val endIndex = visible.indexOfFirst { it.id == endSegment.id }
         if (anchorIndex < 0 || endIndex < 0) {
-            // If no first endpoint was tapped, use this slide as the anchor.
+            // A long-press without a first tap only establishes the first point.
             rangeAnchorId = endSegment.id
-            selected.add(endSegment.id)
-            notifyDataSetChanged()
+            rangeTargetSelected = endSegment.id in selected
             return
         }
         val from = minOf(anchorIndex, endIndex)
         val to = maxOf(anchorIndex, endIndex)
-        val range = visible.subList(from, to + 1)
-        // Toggle the complete range as one unit: a fully selected range is
-        // cleared; otherwise every slide in the range becomes selected.
-        val selectRange = !range.all { it.id in selected }
-        range.forEach { item ->
-            if (selectRange) selected.add(item.id) else selected.remove(item.id)
+        val shouldSelect = rangeTargetSelected ?: (endSegment.id in selected)
+        for (index in from..to) {
+            val id = visible[index].id
+            if (shouldSelect) selected.add(id) else selected.remove(id)
         }
         rangeAnchorId = null
+        rangeTargetSelected = null
         notifyDataSetChanged()
+    }
+
+    override fun onViewRecycled(holder: SegmentHolder) {
+        holder.pinkAnimator?.cancel()
+        holder.pinkAnimator = null
+        holder.frame.removeAllViews()
+        super.onViewRecycled(holder)
     }
 
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
     fun visibleSelectableCount(): Int = visibleItems().count { it.videoIndex >= 0 }
-    fun selectAll() { rangeAnchorId = null; selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
-    fun clearSelection() { rangeAnchorId = null; selected.clear(); notifyDataSetChanged() }
+    fun selectAll() { rangeAnchorId = null; rangeTargetSelected = null; selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
+    fun clearSelection() { rangeAnchorId = null; rangeTargetSelected = null; selected.clear(); notifyDataSetChanged() }
     fun selectRange(startInclusive: Int, endInclusive: Int) {
         val valid = visibleItems().filter { it.videoIndex >= 0 }
         if (valid.isEmpty()) return
@@ -1202,6 +1292,7 @@ private class StoryboardAdapter(
     }
     fun invertSelection() {
         rangeAnchorId = null
+        rangeTargetSelected = null
         visibleItems().filter { it.videoIndex >= 0 }.forEach { item ->
             if (item.id in selected) selected.remove(item.id) else selected.add(item.id)
         }

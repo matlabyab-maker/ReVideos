@@ -1,0 +1,11 @@
+ReVideos 1.23 — fixes
+
+- Fixed range selection and range deselection. Tap the first slide to toggle its selection state, then long-press another slide; the entire inclusive range is set to the first slide's resulting state.
+- Fixed slide playback arming. The first Play press enables slide playback without accidentally pausing an already playing imported video.
+- Slide taps seek within the active source video or load and play the selected segment's source video.
+- Thumbnail frames are decoded at reduced dimensions and processed by two background workers.
+- Video name/duration metadata is read on a background executor instead of blocking the UI thread.
+- Pink-bar animators are cancelled when a RecyclerView holder is rebound or recycled.
+- Version 1.23 / versionCode 23.
+
+Build verification: Gradle/Android SDK are unavailable in this environment; verify with GitHub Actions and test on-device.
