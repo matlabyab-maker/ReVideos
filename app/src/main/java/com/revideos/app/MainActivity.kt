@@ -299,6 +299,8 @@ class MainActivity : ComponentActivity() {
         storyboardBar.addView(toolButton("Time\nLines", 72, 60) { showTimeSplitDialog() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Select\nAll", 72, 60) { adapter.selectAll() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Unselect\nAll", 72, 60) { adapter.clearSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
+        storyboardBar.addView(toolButton("Group\nSelect", 72, 60) { showGroupSelectionDialog() }, LinearLayout.LayoutParams(0, dp(60), 1f))
+        storyboardBar.addView(toolButton("Inverse\nSelect", 72, 60) { adapter.invertSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("All\nVideos", 72, 60) { showAllVideos() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         val autoTagButton = toolButton("Auto tag", 72, 60) {
             autoTagEnabled = !autoTagEnabled
@@ -354,6 +356,42 @@ class MainActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(width), dp(height)).apply { setMargins(0, 0, 0, 0) }
         }
 
+
+    private fun showGroupSelectionDialog() {
+        val visibleCount = adapter.visibleSelectableCount()
+        if (visibleCount == 0) { toast("Create storyboard pieces first"); return }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val startInput = EditText(this).apply {
+            hint = "First slide number (1–$visibleCount)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText("1")
+        }
+        val endInput = EditText(this).apply {
+            hint = "Last slide number (1–$visibleCount)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(visibleCount.toString())
+        }
+        box.addView(startInput)
+        box.addView(endInput)
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Select a group of slides")
+            .setMessage("Select a continuous range by slide order.")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Select group") { _, _ ->
+                val start = startInput.text.toString().toIntOrNull()
+                val end = endInput.text.toString().toIntOrNull()
+                if (start == null || end == null || start < 1 || end < start || end > visibleCount) {
+                    toast("Enter a valid slide range")
+                } else {
+                    adapter.selectRange(start - 1, end - 1)
+                    toast("Selected slides $start–$end")
+                }
+            }.show()
+    }
 
     private fun showColumnsMenu() {
         val options = (1..15).map { it.toString() }.toTypedArray()
@@ -1089,10 +1127,11 @@ private class StoryboardAdapter(
                     setColor(0xFFFFA6D0.toInt())
                     cornerRadius = 4f * density
                 }
+                alpha = 0.30f // Very translucent while retaining a visible pink marker.
             }
             holder.frame.addView(
                 pinkBar,
-                FrameLayout.LayoutParams((22f * density).toInt(), (5f * density).toInt(), Gravity.TOP or Gravity.START)
+                FrameLayout.LayoutParams((22f * density).toInt(), (10f * density).toInt(), Gravity.TOP or Gravity.START)
             )
         }
         holder.frame.setOnClickListener { handleTap(segment, position, visible) }
@@ -1107,9 +1146,22 @@ private class StoryboardAdapter(
 
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
+    fun visibleSelectableCount(): Int = visibleItems().count { it.videoIndex >= 0 }
     fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
     fun clearSelection() { selected.clear(); notifyDataSetChanged() }
-    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; notifyDataSetChanged() }
+    fun selectRange(startInclusive: Int, endInclusive: Int) {
+        val valid = visibleItems().filter { it.videoIndex >= 0 }
+        if (valid.isEmpty()) return
+        valid.subList(startInclusive.coerceIn(0, valid.lastIndex), (endInclusive + 1).coerceIn(1, valid.size))
+            .forEach { selected.add(it.id) }
+        notifyDataSetChanged()
+    }
+    fun invertSelection() {
+        visibleItems().filter { it.videoIndex >= 0 }.forEach { item ->
+            if (item.id in selected) selected.remove(item.id) else selected.add(item.id)
+        }
+        notifyDataSetChanged()
+    }
     fun clearFilter() { filteredVideoIndex = null }
     private var cursorId: Long? = null
     fun moveSelectionCursor(direction: Int) {

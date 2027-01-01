@@ -1,0 +1,9 @@
+ReVideos 1.19 changes
+
+1. Pink first-video marker height doubled from 5dp to 10dp and transparency increased. No text is rendered on the marker.
+2. Added Group Select dialog for selecting a continuous slide range by visible slide number.
+3. Added Inverse Select action; it inverts valid visible slide selections.
+4. Kept Select All and Unselect All.
+5. Slide playback remains gated by the user's prior activation of the player Play control.
+
+Build verification: not run in this environment. Verify through GitHub Actions after pushing.

@@ -135,3 +135,12 @@ Build status: source update only; Android Gradle build and device verification h
 - Updated version to 1.18 / versionCode 18.
 - GitHub Actions issue remains under investigation: the supplied 1.17 archive contains a workflow configured for pushes to all branches (`**`) and manual dispatch. The archive does not contain GitHub Actions run logs or the missing 1.18 run, so the exact cause cannot be established from this source alone.
 - Build and device verification are pending.
+
+## 2027-01-01 — Version 1.19
+
+- Pink marker on the first slide of each source video is twice as tall (10dp) and highly translucent; it remains text-free.
+- Added Group Select: users enter a first and last slide number to select a continuous range in the current storyboard order.
+- Added Inverse Select button. It toggles selection state for each valid visible slide while preserving selections outside the current filtered view.
+- Select All and Unselect All remain available.
+- Slide taps continue to trigger playback only after the user has activated the player Play control; before that, tapping a slide only changes its selection state.
+- Build and device verification still require a GitHub Actions run or Android build environment.
