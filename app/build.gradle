@@ -11,8 +11,8 @@ android {
         applicationId 'com.revideos.app'
         minSdk 23
         targetSdk 35
-        versionCode 24
-        versionName '1.24'
+        versionCode 25
+        versionName '1.25'
     }
 
     compileOptions {
@@ -31,4 +31,5 @@ dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'androidx.media3:media3-exoplayer:1.11.1'
     implementation 'androidx.media3:media3-ui:1.11.1'
+    implementation 'org.mp4parser:isoparser:1.9.56'
 }

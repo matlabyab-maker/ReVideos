@@ -1,0 +1,25 @@
+# ReVideos 1.25 — Changes
+
+## Auto Tag metadata
+- Auto Tag no longer changes the output filename.
+- The generated tag is stored in the MP4 Comment metadata field and in an XML metadata property named `com.revideos.autotag`.
+- The tag is generated once per export and contains source/video marker, date, a three-digit code, and optional custom text joined with underscores.
+
+## Storyboard thumbnail processing
+- Exactly two thumbnail workers run concurrently.
+- Visible storyboard slides receive highest processing priority.
+- Pending thumbnail tasks are reordered as the viewport scrolls.
+
+## Storyboard selection
+- Long-press range selection no longer requires a preliminary tap.
+- With no selected slides, long-press selects from the first slide through the pressed slide.
+- With an existing single selection or group, the latest group is the anchor for extending the range.
+- Long-pressing a member of the latest group removes that complete group, including both endpoints.
+- Earlier independent groups remain selected when the latest group is extended.
+
+## Scrollbar
+- The yellow handle remains visible even when the full storyboard fits in the viewport.
+- Existing direct drag-to-scroll behavior is retained.
+
+## Verification
+- Gradle/Android SDK were unavailable in the editing environment. A real GitHub Actions build and on-device tests are still required.

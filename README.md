@@ -1,23 +1,17 @@
-# ReVideos 1.9
+# ReVideos 1.25
 
-This update keeps the existing editor/player baseline and adds or adjusts:
-- A visible `Save / Export` entry point for exporting selected storyboard slides.
-- Original-codec stream-copy export remains the available export mode; it does not re-encode.
-- Explicit two-tap range selection: arm `Range Select`, tap the first slide, then tap the last slide.
-- Normal storyboard slides are selected or unselected with a single quick tap; long-press is not required.
-- Three thumbnail workers continue processing three balanced storyboard partitions concurrently.
-- A wider/taller yellow scrollbar thumb better matches the supplied reference.
-- The two compact control columns remain beside the player, including `Video Info`.
-
-Important export limitations:
-- Stream-copy export is limited to selected pieces from one source video and to formats supported by Android's MP4 muxer.
-- Since the codec is not changed, cut starts may snap back to the preceding keyframe. Frame-accurate arbitrary cuts require re-encoding and are not provided by this path.
-- The re-encode export mode is not implemented.
+Current update:
+- Auto Tag is stored only in MP4 metadata, not in the output filename. The same value is written to the standard Comment field and an XML metadata property named `com.revideos.autotag`.
+- Each export tag is generated once and includes the source/video marker, date, a three-digit code, and optional custom text joined with underscores.
+- Storyboard thumbnail generation uses exactly two concurrent workers and prioritizes visible slides; queued work is reprioritized as the user scrolls.
+- Long-press range selection works without a preliminary tap. With no selection it selects from the first slide; otherwise it extends from the most recently selected group. Long-pressing a member of the latest group deselects that entire group.
+- The yellow storyboard scrollbar handle remains visible and draggable.
 
 Build configuration: Java 17, Kotlin JVM target 17, and GitHub Actions for all branches with manual dispatch.
 
-Build and on-device verification are still required; this environment does not have the Android SDK/Gradle distribution or network access to run the Android build.
+Build and device verification are still required. This editing environment does not contain Gradle or the Android SDK and cannot download them, so no successful build is claimed.
 
+## Earlier version notes
 
 ## Version 1.9 storyboard update
 - Adds a dedicated always-visible yellow scrollbar and rounded draggable handle at the right edge of the storyboard.

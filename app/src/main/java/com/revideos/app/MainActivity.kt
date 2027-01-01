@@ -28,9 +28,31 @@ import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 import java.io.File
 import kotlin.math.max
+import org.mp4parser.Box
+import org.mp4parser.Container
+import org.mp4parser.IsoFile
+import org.mp4parser.boxes.apple.AppleCommentBox
+import org.mp4parser.boxes.apple.AppleItemListBox
+import org.mp4parser.boxes.iso14496.part12.ChunkOffsetBox
+import org.mp4parser.boxes.iso14496.part12.FreeBox
+import org.mp4parser.boxes.iso14496.part12.HandlerBox
+import org.mp4parser.boxes.iso14496.part12.MetaBox
+import org.mp4parser.boxes.iso14496.part12.MovieBox
+import org.mp4parser.boxes.iso14496.part12.UserDataBox
+import org.mp4parser.boxes.iso14496.part12.XmlBox
+import org.mp4parser.tools.Path
+import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.Channels
 
 private data class VideoEntry(val uri: Uri, val name: String, val durationMs: Long)
 private data class StorySegment(
@@ -50,9 +72,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var adapter: StoryboardAdapter
     private val videos = mutableListOf<VideoEntry>()
     private val segments = mutableListOf<StorySegment>()
-    private val thumbExecutor = Executors.newFixedThreadPool(2)
+    // Exactly two thumbnail workers; queued work is reprioritized as the viewport moves.
+    private val thumbExecutor = ThreadPoolExecutor(
+        2, 2, 0L, TimeUnit.MILLISECONDS, PriorityBlockingQueue<Runnable>()
+    )
     private val metadataExecutor = Executors.newSingleThreadExecutor()
-    private val thumbJobs = mutableListOf<Future<*>>()
+    private val thumbTasks = ConcurrentHashMap<Long, ThumbnailTask>()
     private var nextSegmentId = 1L
     private var activeVideoIndex = -1
     private var selectedExportMode = ExportMode.COPY
@@ -68,6 +93,7 @@ class MainActivity : ComponentActivity() {
     private var slidePlaybackArmed = false
     private var autoTagEnabled = false
     private var autoTagCustomText = ""
+    private var pendingAutoTagValue: String? = null
     private val normalStoryboardSlots = 120
 
     private enum class ExportMode { COPY, REENCODE }
@@ -154,7 +180,7 @@ class MainActivity : ComponentActivity() {
 
     private fun createInitialStoryboard() {
         if (videos.isEmpty()) return
-        thumbJobs.forEach { it.cancel(true) }; thumbJobs.clear()
+        cancelThumbnailTasks()
         segments.clear()
         val valid = videos.indices.filter { videos[it].durationMs > 0L }
         if (valid.isEmpty()) { restoreNormalStoryboardSlots(); adapter.notifyDataSetChanged(); return }
@@ -175,18 +201,7 @@ class MainActivity : ComponentActivity() {
         }
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.clearFilter(); adapter.notifyDataSetChanged()
-        val workItems = segments.filter { it.videoIndex >= 0 }
-        for (worker in 0 until 2) {
-            val from = worker * workItems.size / 2
-            val to = (worker + 1) * workItems.size / 2
-            if (from < to) thumbJobs += thumbExecutor.submit {
-                workItems.subList(from, to).forEach { segment ->
-                    if (Thread.currentThread().isInterrupted) return@submit
-                    val bmp = extractThumbnail(videos[segment.videoIndex].uri, segment.startMs)
-                    runOnUiThread { if (!isFinishing && !isDestroyed) { segment.thumbnail = bmp; val i = segments.indexOfFirst { it.id == segment.id }; if (i >= 0) adapter.notifyItemChanged(i) } else bmp?.recycle() }
-                }
-            }
-        }
+        grid.post { scheduleMissingThumbnails() }
     }
 
     private fun buildInterface() {
@@ -375,6 +390,7 @@ class MainActivity : ComponentActivity() {
         grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 storyboardScrollbar.invalidate()
+                updateThumbnailPriorities()
             }
         })
         storyboardViewport.post { storyboardScrollbar.invalidate() }
@@ -439,7 +455,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun createSegments(count: Int?, intervalMs: Long?) {
-        thumbJobs.forEach { it.cancel(true) }; thumbJobs.clear()
+        cancelThumbnailTasks()
         segments.clear()
         videos.forEachIndexed { videoIndex, video ->
             val duration = video.durationMs
@@ -457,28 +473,104 @@ class MainActivity : ComponentActivity() {
         }
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.clearFilter(); adapter.notifyDataSetChanged(); updateEmptyState()
-        val workItems = segments.filter { it.videoIndex >= 0 }
-        for (worker in 0 until 2) {
-            // Divide the storyboard into three contiguous ranges whose sizes
-            // differ by at most one item, then process all ranges concurrently.
-            val from = worker * workItems.size / 2
-            val to = (worker + 1) * workItems.size / 2
-            if (from >= to) continue
-            thumbJobs += thumbExecutor.submit {
-                for (segment in workItems.subList(from, to)) {
-                    if (Thread.currentThread().isInterrupted) break
-                    val bitmap = extractThumbnail(videos[segment.videoIndex].uri, segment.startMs)
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            segment.thumbnail = bitmap
-                            val index = segments.indexOfFirst { it.id == segment.id }
-                            if (index >= 0) adapter.notifyItemChanged(index)
-                        } else bitmap?.recycle()
-                    }
-                }
+        grid.post { scheduleMissingThumbnails() }
+
+        toast("Created ${segments.size} storyboard pieces; thumbnails are loading in the background")
+    }
+
+    private fun cancelThumbnailTasks() {
+        thumbTasks.values.forEach { task ->
+            thumbExecutor.queue.remove(task)
+            task.cancel(true)
+        }
+        thumbTasks.clear()
+    }
+
+    private fun scheduleMissingThumbnails() {
+        if (isFinishing || isDestroyed || !::adapter.isInitialized) return
+        val validIds = segments.filter { it.videoIndex >= 0 }.map { it.id }.toSet()
+        thumbTasks.entries.toList().forEach { (id, task) ->
+            if (id !in validIds) {
+                thumbExecutor.queue.remove(task)
+                task.cancel(true)
+                thumbTasks.remove(id)
             }
         }
-        toast("Created ${segments.size} storyboard pieces; thumbnails are loading in the background")
+        segments.filter { it.videoIndex >= 0 && it.thumbnail == null }.forEach { segment ->
+            if (!thumbTasks.containsKey(segment.id)) {
+                val task = ThumbnailTask(segment)
+                task.priority = thumbnailPriority(segment)
+                thumbTasks[segment.id] = task
+                thumbExecutor.execute(task)
+            }
+        }
+        updateThumbnailPriorities()
+    }
+
+    private fun updateThumbnailPriorities() {
+        if (!::grid.isInitialized || !::adapter.isInitialized) return
+        thumbTasks.values.forEach { task ->
+            task.priority = thumbnailPriority(task.segment)
+            // Reinsert queued tasks so the priority queue applies the new viewport order.
+            if (thumbExecutor.queue.remove(task)) thumbExecutor.execute(task)
+        }
+    }
+
+    private fun thumbnailPriority(segment: StorySegment): Int {
+        val manager = grid.layoutManager as? GridLayoutManager
+        val first = manager?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        val last = manager?.findLastVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        val position = adapter.visiblePositionOf(segment.id)
+        return when {
+            position < 0 || first == RecyclerView.NO_POSITION || last == RecyclerView.NO_POSITION ->
+                100000 + segments.indexOfFirst { it.id == segment.id }.coerceAtLeast(0)
+            position in first..last -> 0
+            position < first -> first - position
+            else -> position - last
+        }
+    }
+
+    private inner class ThumbnailTask(val segment: StorySegment) : Runnable, Comparable<ThumbnailTask> {
+        @Volatile var priority: Int = 100000
+        @Volatile private var cancelled = false
+        @Volatile private var runningThread: Thread? = null
+
+        fun cancel(interrupt: Boolean) {
+            cancelled = true
+            if (interrupt) runningThread?.interrupt()
+        }
+
+        override fun compareTo(other: ThumbnailTask): Int {
+            val byPriority = priority.compareTo(other.priority)
+            return if (byPriority != 0) byPriority else segment.id.compareTo(other.segment.id)
+        }
+
+        override fun run() {
+            if (cancelled) return
+            runningThread = Thread.currentThread()
+            try {
+                if (cancelled || Thread.currentThread().isInterrupted) return
+                val uri = videos.getOrNull(segment.videoIndex)?.uri ?: return
+                val bitmap = extractThumbnail(uri, segment.startMs)
+                if (cancelled || Thread.currentThread().isInterrupted) {
+                    bitmap?.recycle()
+                    return
+                }
+                runOnUiThread {
+                    val stillCurrent = thumbTasks[segment.id] === this
+                    if (stillCurrent && !cancelled && !isFinishing && !isDestroyed &&
+                        segments.any { it.id == segment.id }) {
+                        segment.thumbnail = bitmap
+                        val index = segments.indexOfFirst { it.id == segment.id }
+                        if (index >= 0) adapter.notifyItemChanged(index)
+                    } else bitmap?.recycle()
+                    thumbTasks.remove(segment.id, this)
+                }
+            } finally {
+                runningThread = null
+                if (cancelled) thumbTasks.remove(segment.id, this)
+            }
+        }
     }
 
     private fun extractThumbnail(uri: Uri, timeMs: Long): Bitmap? {
@@ -570,10 +662,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         adapter.clearSelection(); adapter.notifyDataSetChanged(); toast("Selected pieces split at midpoint")
-        segments.filter { it.videoIndex >= 0 && it.thumbnail == null }.forEach { segment ->
-            val uri = videos[segment.videoIndex].uri
-            thumbJobs += thumbExecutor.submit { val bmp = extractThumbnail(uri, segment.startMs); runOnUiThread { segment.thumbnail = bmp; val i = segments.indexOfFirst { it.id == segment.id }; if (i >= 0) adapter.notifyItemChanged(i) } }
-        }
+        grid.post { scheduleMissingThumbnails() }
     }
 
     private fun deleteSelectedSegments() {
@@ -780,20 +869,24 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 autoTagEnabled = enabled.isChecked
-                autoTagCustomText = input.text.toString().trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                autoTagCustomText = input.text.toString().trim()
                 toast(if (autoTagEnabled) "Auto tag enabled" else "Auto tag disabled")
             }
             .show()
     }
 
-    private fun autoTagName(chosen: List<StorySegment>): String {
+    private fun buildAutoTagValue(chosen: List<StorySegment>): String {
         val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
         val sourceIndexes = chosen.map { it.videoIndex }.distinct()
-        val sourcePart = if (sourceIndexes.size > 1) "Video_$date" else {
+        val sourcePart = if (sourceIndexes.size > 1) {
+            "Video_$date"
+        } else {
             val source = videos.getOrNull(sourceIndexes.firstOrNull() ?: -1)?.name ?: "Video"
             "${source.substringBeforeLast('.', source).ifBlank { "Video" }}_$date"
         }
-        return if (autoTagCustomText.isBlank()) sourcePart else "${autoTagCustomText}_$sourcePart"
+        val code = String.format(java.util.Locale.US, "%03d", java.security.SecureRandom().nextInt(1000))
+        val base = "${sourcePart}_$code"
+        return if (autoTagCustomText.isBlank()) base else "${autoTagCustomText.trim()}_$base"
     }
 
     /** The editable field contains only the base name; the selected output extension is appended by the app. */
@@ -801,9 +894,9 @@ class MainActivity : ComponentActivity() {
         val firstSource = videos.getOrNull(chosen.firstOrNull()?.videoIndex ?: -1)?.name ?: "ReVideos"
         val sourceBase = firstSource.substringBeforeLast('.', firstSource).ifBlank { "ReVideos" }
         val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-        val suggestedName = if (autoTagEnabled) autoTagName(chosen) else {
-            if (chosen.map { it.videoIndex }.distinct().size > 1) "Video_$date" else "${sourceBase}_$date"
-        }
+        // Auto Tag belongs only in MP4 metadata; it must never alter the file name.
+        pendingAutoTagValue = if (autoTagEnabled) buildAutoTagValue(chosen) else null
+        val suggestedName = if (chosen.map { it.videoIndex }.distinct().size > 1) "Video_$date" else "${sourceBase}_$date"
         val input = EditText(this).apply {
             setSingleLine(true)
             hint = "Output file name (without extension)"
@@ -837,11 +930,14 @@ class MainActivity : ComponentActivity() {
     private fun startStreamCopyExport(destination: Uri) {
         val chosen = pendingExportSegments.toList()
         if (chosen.isEmpty()) return
+        val tagForThisExport = pendingAutoTagValue
+        pendingAutoTagValue = null
         toast("Saving without changing the original codec…")
         exportExecutor.execute {
             val temp = File(cacheDir, "revideos_export_${System.currentTimeMillis()}.mp4")
             try {
                 muxSelectedSegments(chosen, temp)
+                tagForThisExport?.let { tag -> writeAutoTagMetadata(temp, tag) }
                 contentResolver.openOutputStream(destination, "w")!!.use { output ->
                     temp.inputStream().use { input -> input.copyTo(output) }
                 }
@@ -850,6 +946,154 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread { toast("Export failed: ${e.message ?: "unsupported source format"}") }
                 try { contentResolver.delete(destination, null, null) } catch (_: Exception) { }
             } finally { temp.delete() }
+        }
+    }
+
+    /**
+     * Writes the same Auto Tag into the standard QuickTime/MP4 Comment field
+     * and into an XML metadata property named com.revideos.autotag. The MP4 media
+     * samples are not decoded or re-encoded.
+     */
+    private fun writeAutoTagMetadata(videoFile: File, tag: String) {
+        val isoFile = IsoFile(videoFile.absolutePath)
+        try {
+            val moov = isoFile.getBoxes(MovieBox::class.java).firstOrNull()
+                ?: throw IllegalStateException("MP4 movie metadata box was not found")
+            val freeBox = findFreeBox(moov)
+            val correctOffsets = needsChunkOffsetCorrection(isoFile)
+            val sizeBefore = moov.size
+            var moovOffset = 0L
+            for (box in isoFile.boxes) {
+                if (box.type == "moov") break
+                moovOffset += box.size
+            }
+
+            val userData = Path.getPath(moov, "udta") as? UserDataBox
+                ?: UserDataBox().also { moov.addBox(it) }
+            val meta = Path.getPath(userData, "meta") as? MetaBox ?: MetaBox().also {
+                val handler = HandlerBox().apply { setHandlerType("mdir") }
+                it.addBox(handler)
+                userData.addBox(it)
+            }
+            val itemList = Path.getPath(meta, "ilst") as? AppleItemListBox
+                ?: AppleItemListBox().also { meta.addBox(it) }
+
+            val comment = Path.getPath(itemList as Box, "©cmt") as? AppleCommentBox
+                ?: AppleCommentBox().also { itemList.addBox(it) }
+            comment.setDataCountry(0)
+            comment.setDataLanguage(0)
+            comment.setValue(tag)
+
+            // XMP is a standards-based extensible metadata container. The
+            // property name is exactly com.revideos.autotag.
+            val xmpProperty = "<rev:com.revideos.autotag xmlns:rev=\"https://revideos.app/ns/metadata/1.0/\">${
+                escapeXml(tag)
+            }</rev:com.revideos.autotag>"
+            val xmlBox = userData.boxes.firstOrNull { it.type == "xml " } as? XmlBox
+                ?: XmlBox().also { userData.addBox(it) }
+            val existingXml = xmlBox.xml.orEmpty()
+            xmlBox.xml = if (existingXml.isBlank()) {
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rev:metadata xmlns:rev=\"https://revideos.app/ns/metadata/1.0/\">$xmpProperty</rev:metadata>"
+            } else if (existingXml.contains("</rev:metadata>")) {
+                existingXml.replace("</rev:metadata>", "$xmpProperty</rev:metadata>")
+            } else {
+                val closingTag = existingXml.lastIndexOf("</")
+                if (closingTag >= 0) {
+                    existingXml.substring(0, closingTag) + xmpProperty + existingXml.substring(closingTag)
+                } else {
+                    throw IllegalStateException("Existing MP4 XML metadata could not be safely extended")
+                }
+            }
+
+            var sizeAfter = moov.size
+            var diff = sizeAfter - sizeBefore
+            if (freeBox != null && diff > 0 && freeBox.data.limit().toLong() > diff) {
+                freeBox.data = ByteBuffer.allocate((freeBox.data.limit() - diff).toInt())
+                sizeAfter = moov.size
+                diff = sizeAfter - sizeBefore
+            }
+
+            if (correctOffsets && diff != 0L) adjustChunkOffsets(moov, diff)
+
+            val moovBytes = ByteArrayOutputStream()
+            moov.getBox(Channels.newChannel(moovBytes))
+            isoFile.close()
+
+            if (diff > 0L) insertBytesAfter(videoFile, moovOffset, diff)
+            RandomAccessFile(videoFile, "rw").use { raf ->
+                raf.channel.position(moovOffset)
+                val data = ByteBuffer.wrap(moovBytes.toByteArray())
+                while (data.hasRemaining()) raf.channel.write(data)
+                raf.channel.force(true)
+            }
+        } finally {
+            try { isoFile.close() } catch (_: Exception) { }
+        }
+    }
+
+    private fun escapeXml(value: String): String = value
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&apos;")
+
+    private fun needsChunkOffsetCorrection(isoFile: IsoFile): Boolean {
+        if (Path.getPath(isoFile, "moov[0]/mvex[0]") != null) return false
+        for (box in isoFile.boxes) {
+            if (box.type == "moov") return true
+            if (box.type == "mdat") return false
+        }
+        return false
+    }
+
+    private fun findFreeBox(container: Container): FreeBox? {
+        for (box in container.boxes) {
+            if (box is FreeBox) return box
+            if (box is Container) findFreeBox(box)?.let { return it }
+        }
+        return null
+    }
+
+    private fun adjustChunkOffsets(movie: MovieBox, correction: Long) {
+        val offsets = mutableListOf<ChunkOffsetBox>()
+        offsets.addAll(Path.getPaths(movie as Box, "trak/mdia/minf/stbl/stco"))
+        offsets.addAll(Path.getPaths(movie as Box, "trak/mdia/minf/stbl/co64"))
+        offsets.forEach { box ->
+            val values = box.chunkOffsets
+            for (i in values.indices) values[i] += correction
+            box.chunkOffsets = values
+        }
+    }
+
+    private fun insertBytesAfter(file: File, position: Long, byteCount: Long) {
+        require(byteCount > 0L)
+        val tail = File.createTempFile("revideos_mp4_tail_", ".tmp", cacheDir)
+        try {
+            RandomAccessFile(file, "r").use { source ->
+                FileOutputStream(tail).use { target ->
+                    source.channel.position(position)
+                    var copied = 0L
+                    val total = source.channel.size() - position
+                    while (copied < total) {
+                        val count = source.channel.transferTo(position + copied, total - copied, target.channel)
+                        if (count <= 0L) throw IllegalStateException("Could not preserve MP4 media data")
+                        copied += count
+                    }
+                }
+            }
+            RandomAccessFile(file, "rw").use { destination ->
+                FileInputStream(tail).use { source ->
+                    destination.channel.position(position + byteCount)
+                    var copied = 0L
+                    val total = source.channel.size()
+                    while (copied < total) {
+                        val count = source.channel.transferTo(copied, total - copied, destination.channel)
+                        if (count <= 0L) throw IllegalStateException("Could not insert MP4 metadata")
+                        copied += count
+                    }
+                    destination.channel.force(true)
+                }
+            }
+        } finally {
+            tail.delete()
         }
     }
 
@@ -987,7 +1231,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() { super.onStop(); player?.pause() }
     override fun onDestroy() {
-        thumbJobs.forEach { it.cancel(true) }; thumbExecutor.shutdownNow(); metadataExecutor.shutdownNow()
+        cancelThumbnailTasks(); thumbExecutor.shutdownNow(); metadataExecutor.shutdownNow()
         playerView.player = null; player?.release(); player = null
         exportExecutor.shutdown()
         super.onDestroy()
@@ -1045,17 +1289,18 @@ private class StoryboardScrollbar(
             trackLeft, trackTop, trackRight, trackBottom,
             5f * density, 5f * density, trackPaint
         )
-        if (!scrollable) {
-            thumbHeight = trackHeight
-            thumbTop = trackTop
-            return
+        thumbHeight = if (scrollable) {
+            (trackHeight * extent.toFloat() / range.toFloat())
+                .coerceAtLeast(minThumb).coerceAtMost(trackHeight)
+        } else {
+            // Keep the yellow handle visible even when the storyboard fits.
+            trackHeight
         }
-
-        thumbHeight = (trackHeight * extent.toFloat() / range.toFloat())
-            .coerceAtLeast(minThumb).coerceAtMost(trackHeight)
         val maxTop = trackBottom - thumbHeight
         val maxOffset = (range - extent).coerceAtLeast(1)
-        thumbTop = trackTop + (maxTop - trackTop) * (offset.toFloat() / maxOffset)
+        thumbTop = if (scrollable) {
+            trackTop + (maxTop - trackTop) * (offset.toFloat() / maxOffset)
+        } else trackTop
         canvas.drawRoundRect(
             trackLeft, thumbTop, trackRight, thumbTop + thumbHeight,
             7f * density, 7f * density, thumbPaint
@@ -1066,6 +1311,11 @@ private class StoryboardScrollbar(
             val y = centerY + line * 3.5f * density
             canvas.drawLine(centerX - 2.2f * density, y, centerX + 2.2f * density, y, gripPaint)
         }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        invalidate()
     }
 
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -1146,8 +1396,11 @@ private class StoryboardAdapter(
 ) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
     private val selected = linkedSetOf<Long>()
     private var filteredVideoIndex: Int? = null
-    // The most recently tapped slide is the first endpoint for a long-press range.
-    private var rangeAnchorId: Long? = null
+    // The latest selection group is the anchor for subsequent long-press ranges.
+    private var lastGroupAnchorId: Long? = null
+    private var lastGroupIds = linkedSetOf<Long>()
+    private var lastGroupStart = -1
+    private var lastGroupEnd = -1
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame) {
         var pinkAnimator: android.animation.ObjectAnimator? = null
     }
@@ -1242,39 +1495,93 @@ private class StoryboardAdapter(
         }
     }
 
-    private var rangeTargetSelected: Boolean? = null
+    private fun resetLastGroup() {
+        lastGroupAnchorId = null
+        lastGroupIds.clear()
+        lastGroupStart = -1
+        lastGroupEnd = -1
+    }
 
     private fun handleTap(segment: StorySegment) {
         if (segment.videoIndex < 0) return
-        // Every ordinary tap toggles this slide and records the resulting state.
-        // A following long-press applies that same state to the complete range.
         if (!selected.add(segment.id)) selected.remove(segment.id)
-        rangeAnchorId = segment.id
-        rangeTargetSelected = segment.id in selected
+        resetLastGroup()
+        val visible = visibleItems().filter { it.videoIndex >= 0 }
+        val index = visible.indexOfFirst { it.id == segment.id }
+        if (index >= 0 && segment.id in selected) {
+            lastGroupAnchorId = segment.id
+            lastGroupIds.add(segment.id)
+            lastGroupStart = index
+            lastGroupEnd = index
+        }
         notifyDataSetChanged()
         onPlaySegment(segment)
     }
 
-    private fun handleRangeLongPress(endSegment: StorySegment) {
-        if (endSegment.videoIndex < 0) return
+    private fun handleRangeLongPress(target: StorySegment) {
+        if (target.videoIndex < 0) return
         val visible = visibleItems().filter { it.videoIndex >= 0 }
-        val anchorIndex = visible.indexOfFirst { it.id == rangeAnchorId }
-        val endIndex = visible.indexOfFirst { it.id == endSegment.id }
-        if (anchorIndex < 0 || endIndex < 0) {
-            // A long-press without a first tap only establishes the first point.
-            rangeAnchorId = endSegment.id
-            rangeTargetSelected = endSegment.id in selected
+        val targetIndex = visible.indexOfFirst { it.id == target.id }
+        if (targetIndex < 0) return
+
+        // With no selection, a long-press alone selects from the first slide.
+        if (selected.isEmpty()) {
+            resetLastGroup()
+            for (i in 0..targetIndex) {
+                selected.add(visible[i].id)
+                lastGroupIds.add(visible[i].id)
+            }
+            lastGroupStart = 0
+            lastGroupEnd = targetIndex
+            lastGroupAnchorId = target.id
+            notifyDataSetChanged()
             return
         }
-        val from = minOf(anchorIndex, endIndex)
-        val to = maxOf(anchorIndex, endIndex)
-        val shouldSelect = rangeTargetSelected ?: (endSegment.id in selected)
-        for (index in from..to) {
-            val id = visible[index].id
-            if (shouldSelect) selected.add(id) else selected.remove(id)
+
+        // Long-pressing any member of the latest selected group removes that
+        // complete range, including its first and last slides.
+        if (target.id in lastGroupIds && lastGroupIds.isNotEmpty()) {
+            lastGroupIds.forEach { selected.remove(it) }
+            resetLastGroup()
+            notifyDataSetChanged()
+            return
         }
-        rangeAnchorId = null
-        rangeTargetSelected = null
+
+        // If the long-pressed slide belongs to another already-selected run,
+        // remove that whole contiguous run rather than requiring a preliminary tap.
+        if (target.id in selected) {
+            var from = targetIndex
+            var to = targetIndex
+            while (from > 0 && visible[from - 1].id in selected) from--
+            while (to < visible.lastIndex && visible[to + 1].id in selected) to++
+            for (i in from..to) selected.remove(visible[i].id)
+            resetLastGroup()
+            notifyDataSetChanged()
+            return
+        }
+
+        // A new unselected endpoint extends from the most recently selected
+        // group anchor. Earlier, separate groups remain selected.
+        val anchorIndex = lastGroupAnchorId?.let { id -> visible.indexOfFirst { it.id == id } }
+            ?.takeIf { it >= 0 }
+            ?: selected.mapNotNull { id -> visible.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+                .maxOrNull()
+            ?: targetIndex
+        val from = minOf(anchorIndex, targetIndex)
+        val to = maxOf(anchorIndex, targetIndex)
+        val previousGroup = lastGroupIds.toSet()
+        val newGroup = linkedSetOf<Long>()
+        for (i in from..to) {
+            val id = visible[i].id
+            selected.add(id)
+            newGroup.add(id)
+        }
+        // Keep the previous latest group as part of the expanded group.
+        newGroup.addAll(previousGroup)
+        lastGroupIds = newGroup
+        lastGroupStart = minOf(lastGroupStart.takeIf { it >= 0 } ?: from, from)
+        lastGroupEnd = maxOf(lastGroupEnd, to)
+        lastGroupAnchorId = target.id
         notifyDataSetChanged()
     }
 
@@ -1286,10 +1593,12 @@ private class StoryboardAdapter(
     }
 
     override fun getItemCount(): Int = visibleItems().size
+    fun visibleItemsSnapshot(): List<StorySegment> = visibleItems()
+    fun visiblePositionOf(id: Long): Int = visibleItems().indexOfFirst { it.id == id }
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
     fun visibleSelectableCount(): Int = visibleItems().count { it.videoIndex >= 0 }
-    fun selectAll() { rangeAnchorId = null; rangeTargetSelected = null; selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
-    fun clearSelection() { rangeAnchorId = null; rangeTargetSelected = null; selected.clear(); notifyDataSetChanged() }
+    fun selectAll() { resetLastGroup(); selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
+    fun clearSelection() { resetLastGroup(); selected.clear(); notifyDataSetChanged() }
     fun selectRange(startInclusive: Int, endInclusive: Int) {
         val valid = visibleItems().filter { it.videoIndex >= 0 }
         if (valid.isEmpty()) return
@@ -1298,8 +1607,7 @@ private class StoryboardAdapter(
         notifyDataSetChanged()
     }
     fun invertSelection() {
-        rangeAnchorId = null
-        rangeTargetSelected = null
+        resetLastGroup()
         visibleItems().filter { it.videoIndex >= 0 }.forEach { item ->
             if (item.id in selected) selected.remove(item.id) else selected.add(item.id)
         }
