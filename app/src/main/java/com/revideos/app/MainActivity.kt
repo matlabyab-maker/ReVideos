@@ -318,7 +318,6 @@ class MainActivity : ComponentActivity() {
             adapter.clearSelection()
             toast("Selection cleared")
         }
-        addStoryboardTool("Group\nSelect") { showGroupSelectionDialog() }
         addStoryboardTool("Inverse\nSelect") {
             adapter.invertSelection()
             toast("Selected ${adapter.selectedIds().size} slides")
@@ -331,7 +330,7 @@ class MainActivity : ComponentActivity() {
         autoTagButton.setOnLongClickListener { showAutoTagSettings(); true }
         storyboardBar.addView(autoTagButton, LinearLayout.LayoutParams(dp(78), dp(60)))
         addStoryboardTool("All\nView") { adapter.clearFilter(); adapter.notifyDataSetChanged() }
-        storyboardScroll.addView(storyboardBar, android.widget.HorizontalScrollView.LayoutParams(-2, -1))
+        storyboardScroll.addView(storyboardBar, ViewGroup.LayoutParams(-2, -1))
         page.addView(storyboardScroll, LinearLayout.LayoutParams(-1, dp(60)))
 
         grid = RecyclerView(this).apply {
@@ -379,42 +378,6 @@ class MainActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(width), dp(height)).apply { setMargins(0, 0, 0, 0) }
         }
 
-
-    private fun showGroupSelectionDialog() {
-        val visibleCount = adapter.visibleSelectableCount()
-        if (visibleCount == 0) { toast("Create storyboard pieces first"); return }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-        }
-        val startInput = EditText(this).apply {
-            hint = "First slide number (1–$visibleCount)"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText("1")
-        }
-        val endInput = EditText(this).apply {
-            hint = "Last slide number (1–$visibleCount)"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText(visibleCount.toString())
-        }
-        box.addView(startInput)
-        box.addView(endInput)
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Select a group of slides")
-            .setMessage("Select a continuous range by slide order.")
-            .setView(box)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Select group") { _, _ ->
-                val start = startInput.text.toString().toIntOrNull()
-                val end = endInput.text.toString().toIntOrNull()
-                if (start == null || end == null || start < 1 || end < start || end > visibleCount) {
-                    toast("Enter a valid slide range")
-                } else {
-                    adapter.selectRange(start - 1, end - 1)
-                    toast("Selected slides $start–$end (${adapter.selectedIds().size} total)")
-                }
-            }.show()
-    }
 
     private fun showColumnsMenu() {
         val options = (1..15).map { it.toString() }.toTypedArray()
@@ -1101,6 +1064,8 @@ private class StoryboardAdapter(
 ) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
     private val selected = linkedSetOf<Long>()
     private var filteredVideoIndex: Int? = null
+    // The most recently tapped slide is the first endpoint for a long-press range.
+    private var rangeAnchorId: Long? = null
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SegmentHolder {
@@ -1177,21 +1142,57 @@ private class StoryboardAdapter(
             }
             holder.frame.addView(selectionBorder, FrameLayout.LayoutParams(-1, -1))
         }
-        holder.frame.setOnClickListener { handleTap(segment, position, visible) }
+        holder.frame.setOnClickListener { handleTap(segment) }
+        holder.frame.setOnLongClickListener {
+            handleRangeLongPress(segment)
+            true
+        }
     }
 
-    private fun handleTap(segment: StorySegment, position: Int, visible: List<StorySegment>) {
+    private fun handleTap(segment: StorySegment) {
         if (segment.videoIndex < 0) return
-        if (!selected.add(segment.id)) selected.remove(segment.id)
+        // A normal tap marks the first endpoint. If it was already selected,
+        // keep it selected so a previously selected first slide is valid too.
+        if (rangeAnchorId == null) {
+            selected.add(segment.id)
+        } else {
+            if (!selected.add(segment.id)) selected.remove(segment.id)
+        }
+        rangeAnchorId = segment.id
         notifyDataSetChanged()
         onPlaySegment(segment)
+    }
+
+    private fun handleRangeLongPress(endSegment: StorySegment) {
+        if (endSegment.videoIndex < 0) return
+        val visible = visibleItems().filter { it.videoIndex >= 0 }
+        val anchorIndex = visible.indexOfFirst { it.id == rangeAnchorId }
+        val endIndex = visible.indexOfFirst { it.id == endSegment.id }
+        if (anchorIndex < 0 || endIndex < 0) {
+            // If no first endpoint was tapped, use this slide as the anchor.
+            rangeAnchorId = endSegment.id
+            selected.add(endSegment.id)
+            notifyDataSetChanged()
+            return
+        }
+        val from = minOf(anchorIndex, endIndex)
+        val to = maxOf(anchorIndex, endIndex)
+        val range = visible.subList(from, to + 1)
+        // Toggle the complete range as one unit: a fully selected range is
+        // cleared; otherwise every slide in the range becomes selected.
+        val selectRange = !range.all { it.id in selected }
+        range.forEach { item ->
+            if (selectRange) selected.add(item.id) else selected.remove(item.id)
+        }
+        rangeAnchorId = null
+        notifyDataSetChanged()
     }
 
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
     fun visibleSelectableCount(): Int = visibleItems().count { it.videoIndex >= 0 }
-    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
-    fun clearSelection() { selected.clear(); notifyDataSetChanged() }
+    fun selectAll() { rangeAnchorId = null; selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
+    fun clearSelection() { rangeAnchorId = null; selected.clear(); notifyDataSetChanged() }
     fun selectRange(startInclusive: Int, endInclusive: Int) {
         val valid = visibleItems().filter { it.videoIndex >= 0 }
         if (valid.isEmpty()) return
@@ -1200,6 +1201,7 @@ private class StoryboardAdapter(
         notifyDataSetChanged()
     }
     fun invertSelection() {
+        rangeAnchorId = null
         visibleItems().filter { it.videoIndex >= 0 }.forEach { item ->
             if (item.id in selected) selected.remove(item.id) else selected.add(item.id)
         }

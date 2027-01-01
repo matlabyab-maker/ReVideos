@@ -1,0 +1,14 @@
+ReVideos 1.22 — Kotlin layout fix and gesture-based range selection
+
+- Fixed the invalid `HorizontalScrollView.LayoutParams` reference by using `ViewGroup.LayoutParams` for the horizontal scroll view's child.
+- Removed the standalone Group Select button and its numeric range dialog.
+- A normal tap marks the first range endpoint. If that slide was already selected, it remains selected.
+- Long-pressing another slide toggles the entire inclusive range: a fully selected range is cleared; otherwise all slides in the range are selected.
+- Preserved Select All, Unselect All, and Inverse Select.
+- Preserved the rule that tapping a storyboard slide starts playback only after the user has pressed Play / Pause.
+- Preserved the text-free, blinking pink marker.
+- Updated app version to 1.22 (versionCode 22).
+
+Verification:
+- Source changes and ZIP structure checked.
+- A real Android Gradle build and on-device long-press test have not been run in this environment.
