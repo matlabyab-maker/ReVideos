@@ -65,6 +65,8 @@ class MainActivity : ComponentActivity() {
     private var playerBrightness = 1f
     private var playerVolume = 1f
     private var slidePlaybackArmed = false
+    private var autoTagEnabled = false
+    private var autoTagCustomText = ""
     private val normalStoryboardSlots = 120
 
     private enum class ExportMode { COPY, REENCODE }
@@ -298,6 +300,12 @@ class MainActivity : ComponentActivity() {
         storyboardBar.addView(toolButton("Select\nAll", 72, 60) { adapter.selectAll() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("Unselect\nAll", 72, 60) { adapter.clearSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("All\nVideos", 72, 60) { showAllVideos() }, LinearLayout.LayoutParams(0, dp(60), 1f))
+        val autoTagButton = toolButton("Auto tag", 72, 60) {
+            autoTagEnabled = !autoTagEnabled
+            toast(if (autoTagEnabled) "Auto tag enabled" else "Auto tag disabled")
+        }
+        autoTagButton.setOnLongClickListener { showAutoTagSettings(); true }
+        storyboardBar.addView(autoTagButton, LinearLayout.LayoutParams(0, dp(60), 1f))
         storyboardBar.addView(toolButton("All\nView", 72, 60) { adapter.clearFilter(); adapter.notifyDataSetChanged() }, LinearLayout.LayoutParams(0, dp(60), 1f))
         page.addView(storyboardBar, LinearLayout.LayoutParams(-1, dp(60)))
 
@@ -639,28 +647,67 @@ class MainActivity : ComponentActivity() {
         val selected = adapter.selectedIds()
         if (selected.isEmpty()) { toast("Tap storyboard slides to select them first"); return }
         val chosen = segments.filter { it.id in selected && it.videoIndex >= 0 }
-        if (chosen.map { it.videoIndex }.distinct().size != 1) {
-            toast("For original-codec export, select pieces from one source video at a time"); return
-        }
+        if (chosen.isEmpty()) { toast("No valid storyboard pieces selected"); return }
         val choices = arrayOf("Keep original codec (stream copy)", "Re-encode / change video structure")
         android.app.AlertDialog.Builder(this).setTitle("Export selected slides")
             .setSingleChoiceItems(choices, 0) { dialog, which ->
                 selectedExportMode = if (which == 0) ExportMode.COPY else ExportMode.REENCODE
                 dialog.dismiss()
                 if (selectedExportMode == ExportMode.COPY) {
-                    pendingExportSegments = chosen.sortedBy { it.startMs }
-                    showExportFilenameDialog(chosen.first().videoIndex)
+                    pendingExportSegments = chosen
+                    showExportFilenameDialog(chosen)
                 } else toast("Re-encode export is not implemented yet. Original-codec export is available.")
             }.setNegativeButton("Cancel", null).show()
     }
 
 
-    /** The editable field contains only the base name; the selected output extension is appended by the app. */
-    private fun showExportFilenameDialog(videoIndex: Int) {
-        val sourceName = videos.getOrNull(videoIndex)?.name ?: "ReVideos"
-        val baseName = sourceName.substringBeforeLast('.', sourceName).ifBlank { "ReVideos" }
+    private fun showAutoTagSettings() {
+        val enabled = android.widget.CheckBox(this).apply {
+            text = "Enable Auto tag"
+            isChecked = autoTagEnabled
+        }
+        val input = EditText(this).apply {
+            setSingleLine(true)
+            hint = "Optional custom text"
+            setText(autoTagCustomText)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(20)
+            setPadding(pad, dp(8), pad, 0)
+            addView(enabled, LinearLayout.LayoutParams(-1, dp(44)))
+            addView(input, LinearLayout.LayoutParams(-1, dp(52)))
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Auto tag settings")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                autoTagEnabled = enabled.isChecked
+                autoTagCustomText = input.text.toString().trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                toast(if (autoTagEnabled) "Auto tag enabled" else "Auto tag disabled")
+            }
+            .show()
+    }
+
+    private fun autoTagName(chosen: List<StorySegment>): String {
         val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-        val suggestedName = "${baseName}_$date"
+        val sourceIndexes = chosen.map { it.videoIndex }.distinct()
+        val sourcePart = if (sourceIndexes.size > 1) "Video_$date" else {
+            val source = videos.getOrNull(sourceIndexes.firstOrNull() ?: -1)?.name ?: "Video"
+            "${source.substringBeforeLast('.', source).ifBlank { "Video" }}_$date"
+        }
+        return if (autoTagCustomText.isBlank()) sourcePart else "${autoTagCustomText}_$sourcePart"
+    }
+
+    /** The editable field contains only the base name; the selected output extension is appended by the app. */
+    private fun showExportFilenameDialog(chosen: List<StorySegment>) {
+        val firstSource = videos.getOrNull(chosen.firstOrNull()?.videoIndex ?: -1)?.name ?: "ReVideos"
+        val sourceBase = firstSource.substringBeforeLast('.', firstSource).ifBlank { "ReVideos" }
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val suggestedName = if (autoTagEnabled) autoTagName(chosen) else {
+            if (chosen.map { it.videoIndex }.distinct().size > 1) "Video_$date" else "${sourceBase}_$date"
+        }
         val input = EditText(this).apply {
             setSingleLine(true)
             hint = "Output file name (without extension)"
@@ -684,13 +731,9 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 val entered = input.text.toString().trim()
-                // Keep the extension out of the editable base-name field and prevent duplicate suffixes.
                 val cleanBase = entered.replace(Regex("(?i)\\.(mp4|m4v|mov|mkv|webm|avi|3gp)$"), "").trim().trimEnd('.', ' ')
-                if (cleanBase.isBlank()) {
-                    toast("Enter a file name")
-                } else {
-                    createExportFile.launch("$cleanBase.mp4")
-                }
+                if (cleanBase.isBlank()) toast("Enter a file name")
+                else createExportFile.launch("$cleanBase.mp4")
             }
             .show()
     }
@@ -715,54 +758,102 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun muxSelectedSegments(chosen: List<StorySegment>, output: File) {
-        val extractor = MediaExtractor()
+        require(chosen.isNotEmpty()) { "No selected pieces" }
+        val reference = MediaExtractor()
         var muxer: MediaMuxer? = null
         try {
-            extractor.setDataSource(this, videos[chosen.first().videoIndex].uri, null)
-            val trackMap = IntArray(extractor.trackCount) { -1 }
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+            reference.setDataSource(this, videos[chosen.first().videoIndex].uri, null)
+            val referenceFormats = (0 until reference.trackCount).map { reference.getTrackFormat(it) }
+            val trackMap = IntArray(reference.trackCount) { -1 }
+            for (i in referenceFormats.indices) {
+                val mime = referenceFormats[i].getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                    extractor.selectTrack(i)
                     if (muxer == null) muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                    trackMap[i] = muxer!!.addTrack(format)
+                    trackMap[i] = muxer!!.addTrack(referenceFormats[i])
                 }
             }
             val writer = muxer ?: throw IllegalStateException("No supported audio/video tracks")
+
+            // Verify every source before starting the muxer. Stream copy cannot safely
+            // combine files with differing track layouts or codec initialization data.
+            for (sourceIndex in chosen.map { it.videoIndex }.distinct()) {
+                val check = MediaExtractor()
+                try {
+                    check.setDataSource(this, videos[sourceIndex].uri, null)
+                    val formats = (0 until check.trackCount).map { check.getTrackFormat(it) }
+                    if (!sameTrackFormats(referenceFormats, formats)) {
+                        throw IllegalStateException("Videos have incompatible codec/track settings; re-encoding is required.")
+                    }
+                } finally { check.release() }
+            }
+
             writer.start()
             val buffer = java.nio.ByteBuffer.allocate(8 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
             var outputBaseUs = 0L
             for (segment in chosen) {
-                extractor.seekTo(segment.startMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                var firstSampleUs = -1L
-                var lastSampleUs = 0L
-                while (true) {
-                    val track = extractor.sampleTrackIndex
-                    val sampleTime = extractor.sampleTime
-                    if (track < 0 || sampleTime < 0L || sampleTime > segment.endMs * 1000L) break
-                    if (trackMap[track] >= 0) {
-                        if (firstSampleUs < 0L) firstSampleUs = sampleTime
-                        buffer.clear()
-                        val size = extractor.readSampleData(buffer, 0)
-                        if (size > buffer.capacity()) throw IllegalStateException("Sample exceeds export buffer")
-                        if (size > 0) {
-                            info.set(0, size, outputBaseUs + (sampleTime - firstSampleUs).coerceAtLeast(0L),
-                                if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
-                            writer.writeSampleData(trackMap[track], buffer, info)
-                            lastSampleUs = max(lastSampleUs, sampleTime - firstSampleUs)
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(this, videos[segment.videoIndex].uri, null)
+                    for (track in trackMap.indices) if (trackMap[track] >= 0) extractor.selectTrack(track)
+                    extractor.seekTo(segment.startMs * 1000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    var firstSampleUs = -1L
+                    var lastSampleUs = 0L
+                    while (true) {
+                        val track = extractor.sampleTrackIndex
+                        val sampleTime = extractor.sampleTime
+                        if (track < 0 || sampleTime < 0L || sampleTime > segment.endMs * 1000L) break
+                        if (track in trackMap.indices && trackMap[track] >= 0) {
+                            if (firstSampleUs < 0L) firstSampleUs = sampleTime
+                            buffer.clear()
+                            val size = extractor.readSampleData(buffer, 0)
+                            if (size > buffer.capacity()) throw IllegalStateException("Sample exceeds export buffer")
+                            if (size > 0) {
+                                val flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                                info.set(0, size, outputBaseUs + (sampleTime - firstSampleUs).coerceAtLeast(0L), flags)
+                                writer.writeSampleData(trackMap[track], buffer, info)
+                                lastSampleUs = max(lastSampleUs, sampleTime - firstSampleUs)
+                            }
                         }
+                        if (!extractor.advance()) break
                     }
-                    if (!extractor.advance()) break
-                }
-                outputBaseUs += max(1_000L, lastSampleUs + 1_000L)
+                    outputBaseUs += max(1_000L, lastSampleUs + 1_000L)
+                } finally { extractor.release() }
             }
             writer.stop()
         } finally {
             try { muxer?.release() } catch (_: Exception) { }
-            extractor.release()
+            reference.release()
         }
+    }
+
+    private fun sameTrackFormats(a: List<MediaFormat>, b: List<MediaFormat>): Boolean {
+        if (a.size != b.size) return false
+        val integerKeys = listOf(
+            MediaFormat.KEY_WIDTH, MediaFormat.KEY_HEIGHT, MediaFormat.KEY_FRAME_RATE,
+            MediaFormat.KEY_SAMPLE_RATE, MediaFormat.KEY_CHANNEL_COUNT, MediaFormat.KEY_PROFILE,
+            MediaFormat.KEY_LEVEL
+        )
+        for (i in a.indices) {
+            val left = a[i]
+            val right = b[i]
+            if (left.getString(MediaFormat.KEY_MIME) != right.getString(MediaFormat.KEY_MIME)) return false
+            for (key in integerKeys) {
+                val lv = try { if (left.containsKey(key)) left.getInteger(key) else null } catch (_: Exception) { null }
+                val rv = try { if (right.containsKey(key)) right.getInteger(key) else null } catch (_: Exception) { null }
+                if (lv != rv) return false
+            }
+            for (key in listOf("csd-0", "csd-1", "csd-2")) {
+                val lb = try { left.getByteBuffer(key)?.duplicate() } catch (_: Exception) { null }
+                val rb = try { right.getByteBuffer(key)?.duplicate() } catch (_: Exception) { null }
+                if ((lb == null) != (rb == null)) return false
+                if (lb != null && rb != null) {
+                    if (lb.remaining() != rb.remaining()) return false
+                    while (lb.hasRemaining()) if (lb.get() != rb.get()) return false
+                }
+            }
+        }
+        return true
     }
 
     private fun armSlidePlaybackAndToggle() {
@@ -948,9 +1039,6 @@ private class StoryboardAdapter(
     private val onPlaySegment: (StorySegment) -> Unit
 ) : RecyclerView.Adapter<StoryboardAdapter.SegmentHolder>() {
     private val selected = linkedSetOf<Long>()
-    private var rangeAnchorId: Long? = null
-    private var rangeSelectionArmed = false
-    private var groupToggleMode = false
     private var filteredVideoIndex: Int? = null
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame)
 
@@ -991,89 +1079,37 @@ private class StoryboardAdapter(
                 contentDescription = segment.videoName
             }
             holder.frame.addView(image, FrameLayout.LayoutParams(-1, -1))
-            if (segment.thumbnail == null) {
-                val loading = TextView(ctx).apply { text = "…"; textSize = 22f; gravity = Gravity.CENTER; setTextColor(0xFFB9C9E0.toInt()) }
-                holder.frame.addView(loading, FrameLayout.LayoutParams(-1, -1))
-            }
         }
         val firstForVideo = segment.videoIndex >= 0 && items.firstOrNull { it.videoIndex == segment.videoIndex }?.id == segment.id
+        // Keep the pink marker on the first slide of each source video,
+        // but intentionally render it without any text.
         if (firstForVideo) {
-            val badge = TextView(ctx).apply {
-                text = "FIRST"
-                textSize = 7f
-                setTextColor(0xFF5B1236.toInt())
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setPadding(4, 1, 4, 1)
+            val pinkBar = View(ctx).apply {
                 background = android.graphics.drawable.GradientDrawable().apply {
                     setColor(0xFFFFA6D0.toInt())
                     cornerRadius = 4f * density
                 }
             }
-            holder.frame.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+            holder.frame.addView(
+                pinkBar,
+                FrameLayout.LayoutParams((22f * density).toInt(), (5f * density).toInt(), Gravity.TOP or Gravity.START)
+            )
         }
-        val number = TextView(ctx).apply {
-            text = "${position + 1}"
-            textSize = 10f
-            setTextColor(-1)
-            setPadding(3, 0, 3, 1)
-            setBackgroundColor(0x99000000.toInt())
-        }
-        holder.frame.addView(number, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
-        val time = TextView(ctx).apply {
-            text = if (segment.videoIndex >= 0) "${format(segment.startMs)}–${format(segment.endMs)}" else ""
-            textSize = 8f
-            setTextColor(-1)
-            setPadding(3, 1, 3, 1)
-            setBackgroundColor(0x99000000.toInt())
-        }
-        holder.frame.addView(time, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
         holder.frame.setOnClickListener { handleTap(segment, position, visible) }
     }
 
     private fun handleTap(segment: StorySegment, position: Int, visible: List<StorySegment>) {
         if (segment.videoIndex < 0) return
-
-        // Explicit two-tap range selection. Normal taps toggle immediately.
-        if (rangeSelectionArmed) {
-            val anchor = rangeAnchorId?.let { id -> visible.indexOfFirst { it.id == id } } ?: -1
-            if (anchor < 0) {
-                rangeAnchorId = segment.id
-                selected.add(segment.id)
-            } else {
-                for (i in minOf(anchor, position)..maxOf(anchor, position)) {
-                    visible.getOrNull(i)?.takeIf { it.videoIndex >= 0 }?.let { selected.add(it.id) }
-                }
-                rangeAnchorId = null
-                rangeSelectionArmed = false
-            }
-        } else {
-            if (!selected.add(segment.id)) selected.remove(segment.id)
-            if (!groupToggleMode) { /* ordinary tap toggles one slide */ }
-        }
+        if (!selected.add(segment.id)) selected.remove(segment.id)
         notifyDataSetChanged()
         onPlaySegment(segment)
     }
 
-    fun toggleGroupSelectionMode() {
-        groupToggleMode = !groupToggleMode
-        rangeAnchorId = null
-        rangeSelectionArmed = false
-        notifyDataSetChanged()
-    }
-
-    fun isGroupSelectionMode(): Boolean = groupToggleMode
-
-    fun armRangeSelection() {
-        groupToggleMode = false
-        rangeAnchorId = null
-        rangeSelectionArmed = true
-    }
-
     override fun getItemCount(): Int = visibleItems().size
     fun selectedIds(): Set<Long> = selected.filter { id -> items.any { it.id == id && it.videoIndex >= 0 } }.toSet()
-    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; groupToggleMode = false; notifyDataSetChanged() }
-    fun clearSelection() { selected.clear(); rangeAnchorId = null; rangeSelectionArmed = false; groupToggleMode = false; notifyDataSetChanged() }
-    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; rangeAnchorId = null; rangeSelectionArmed = false; groupToggleMode = false; notifyDataSetChanged() }
+    fun selectAll() { selected.clear(); visibleItems().filter { it.videoIndex >= 0 }.forEach { selected.add(it.id) }; notifyDataSetChanged() }
+    fun clearSelection() { selected.clear(); notifyDataSetChanged() }
+    fun invertSelection() { visibleItems().filter { it.videoIndex >= 0 }.forEach { if (!selected.add(it.id)) selected.remove(it.id) }; notifyDataSetChanged() }
     fun clearFilter() { filteredVideoIndex = null }
     private var cursorId: Long? = null
     fun moveSelectionCursor(direction: Int) {

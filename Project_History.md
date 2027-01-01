@@ -90,3 +90,9 @@
 
 ## Version 1.15 — 2026-12-31
 Partial implementation of the requested storyboard interaction changes: removed Group Select and Inverse Selected toolbar controls, removed per-tile Play and selection-checkmark overlays, made tile taps toggle selection, and gated tile-triggered playback behind activation of the player's Play/Pause control. Range-drag selection, selected-items summary, and mixed-source stream-copy support remain pending. APK build/device verification not performed.
+
+## Version 1.16 — اصلاح پخش با لمس اسلاید
+- شرط فعال‌سازی قبلی دکمه Play/Pause از مسیر لمس اسلاید حذف شد.
+- لمس هر اسلاید واقعی اکنون مستقیماً ویدیوی منبع همان اسلاید را از زمان شروع آن پخش می‌کند؛ منطق انتخاب/لغو انتخاب اسلاید در Adapter حفظ شده است.
+- نسخه برنامه به 1.16 و versionCode به 16 ارتقا یافت.
+- سورس اصلاح شد؛ بیلد Gradle و آزمایش روی دستگاه در این محیط انجام نشده است.
