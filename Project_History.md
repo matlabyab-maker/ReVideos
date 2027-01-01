@@ -113,3 +113,10 @@ Partial implementation of the requested storyboard interaction changes: removed 
 - Moved video metadata and duration reads off the UI thread. Video Info metadata and file-size reads also run in the background.
 - Reduced thumbnail decode dimensions and worker count; cancelled pink-bar animators on holder rebind/recycle to reduce memory and UI pressure.
 - Build and device performance verification remain required.
+
+
+## نسخه 1.24
+- کاهش ارتفاع نشانگر First به ۱۰dp.
+- ثابت ماندن نوار صورتی و چشمک‌زدن فقط متن First با رنگ قهوه‌ای.
+- کمی پررنگ‌تر شدن رنگ صورتی.
+- اصلاح انتخاب گروهی در این مرحله انجام نشده و برای مرحله بعد باقی است.

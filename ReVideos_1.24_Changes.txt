@@ -1,0 +1,13 @@
+# ReVideos 1.24 — Changes
+
+## Marker update
+- Reduced the First marker height from 20dp to 10dp.
+- Kept the pink marker steady; the marker itself no longer blinks.
+- Added the visible text `First` to the marker.
+- Made only the `First` text blink.
+- Set the `First` text color to brown.
+- Made the pink slightly stronger than the previous pale pink.
+- Preserved the marker's top-start placement.
+
+## Pending
+- The storyboard range-selection interaction still needs a dedicated correction and device testing. The existing selection logic was preserved in this package rather than replaced without verification.

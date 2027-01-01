@@ -1193,26 +1193,33 @@ private class StoryboardAdapter(
             holder.frame.addView(image, FrameLayout.LayoutParams(-1, -1))
         }
         val firstForVideo = segment.videoIndex >= 0 && items.firstOrNull { it.videoIndex == segment.videoIndex }?.id == segment.id
-        // Keep the pink marker on the first slide of each source video,
-        // but intentionally render it without any text.
+        // The marker remains steady; only the brown "First" label blinks.
         if (firstForVideo) {
-            val pinkBar = View(ctx).apply {
+            val marker = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(0xFFFFA6D0.toInt())
+                    setColor(0xFFFF82B8.toInt()) // Slightly stronger pink than the previous marker.
                     cornerRadius = 4f * density
                 }
-                alpha = 0.30f // Very translucent while retaining a visible pink marker.
             }
-            // Soft, continuous blinking: the marker stays translucent and text-free.
-            holder.pinkAnimator = android.animation.ObjectAnimator.ofFloat(pinkBar, View.ALPHA, 0.08f, 0.48f).apply {
-                duration = 1100L
+            val firstLabel = TextView(ctx).apply {
+                text = "First"
+                textSize = 9f
+                setTextColor(0xFF704214.toInt())
+                gravity = Gravity.CENTER
+                setPadding((2f * density).toInt(), 0, (2f * density).toInt(), 0)
+            }
+            holder.pinkAnimator = android.animation.ObjectAnimator.ofFloat(firstLabel, View.ALPHA, 0.15f, 1f).apply {
+                duration = 900L
                 repeatCount = android.animation.ValueAnimator.INFINITE
                 repeatMode = android.animation.ValueAnimator.REVERSE
                 start()
             }
+            marker.addView(firstLabel, LinearLayout.LayoutParams(-1, -1))
             holder.frame.addView(
-                pinkBar,
-                FrameLayout.LayoutParams((22f * density).toInt(), (20f * density).toInt(), Gravity.TOP or Gravity.START)
+                marker,
+                FrameLayout.LayoutParams((34f * density).toInt(), (10f * density).toInt(), Gravity.TOP or Gravity.START)
             )
         }
         // A clear border is rendered above the thumbnail so selection remains
