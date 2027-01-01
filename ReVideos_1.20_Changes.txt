@@ -1,0 +1,12 @@
+ReVideos 1.20 — Selection system correction
+
+- Reworked the storyboard command strip as a horizontally scrollable row with fixed-width controls. Select All, Unselect All, Group Select and Inverse Select remain individually accessible on narrow screens instead of being squeezed into eleven weighted columns.
+- Added a high-contrast yellow selection border above each selected thumbnail so selected slides are visually unmistakable.
+- Added selection-count feedback after Select All, Inverse Select and Group Select, and confirmation feedback after clearing selection.
+- Group Select continues to select a continuous slide range by its visible storyboard order; it adds the range to the current selection.
+- Doubled the pink marker height from 10dp to 20dp while preserving its translucent, text-free appearance.
+- Updated app version to 1.20 (versionCode 20).
+
+Verification:
+- Source-level changes and ZIP structure checked.
+- A real Android Gradle build/device test has not been run in this environment.

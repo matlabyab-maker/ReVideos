@@ -292,24 +292,47 @@ class MainActivity : ComponentActivity() {
         previewArea.addView(sideControls, LinearLayout.LayoutParams(dp(76), -1))
         page.addView(previewArea, LinearLayout.LayoutParams(-1, 0, 1.12f))
 
-        val storyboardBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(0xFFE8E5DC.toInt()) }
-        storyboardBar.addView(toolButton("Up\nBetween\nDown", 72, 60) { showSegmentOrderMenu() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Search\nBy Photo", 72, 60) { comingSoon("Search by photo") }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Columns\n5", 72, 60) { showColumnsMenu() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Time\nLines", 72, 60) { showTimeSplitDialog() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Select\nAll", 72, 60) { adapter.selectAll() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Unselect\nAll", 72, 60) { adapter.clearSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Group\nSelect", 72, 60) { showGroupSelectionDialog() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("Inverse\nSelect", 72, 60) { adapter.invertSelection() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("All\nVideos", 72, 60) { showAllVideos() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        val autoTagButton = toolButton("Auto tag", 72, 60) {
+        // Keep every storyboard command reachable on narrow screens. The previous
+        // weighted row squeezed eleven controls into the viewport and clipped labels.
+        val storyboardScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = true
+            setBackgroundColor(0xFFE8E5DC.toInt())
+            clipToPadding = false
+        }
+        val storyboardBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(0xFFE8E5DC.toInt())
+        }
+        fun addStoryboardTool(label: String, action: () -> Unit) {
+            storyboardBar.addView(toolButton(label, 78, 60, action = action), LinearLayout.LayoutParams(dp(78), dp(60)))
+        }
+        addStoryboardTool("Up\nBetween\nDown") { showSegmentOrderMenu() }
+        addStoryboardTool("Search\nBy Photo") { comingSoon("Search by photo") }
+        addStoryboardTool("Columns\n5") { showColumnsMenu() }
+        addStoryboardTool("Time\nLines") { showTimeSplitDialog() }
+        addStoryboardTool("Select\nAll") {
+            adapter.selectAll()
+            toast("Selected ${adapter.selectedIds().size} slides")
+        }
+        addStoryboardTool("Unselect\nAll") {
+            adapter.clearSelection()
+            toast("Selection cleared")
+        }
+        addStoryboardTool("Group\nSelect") { showGroupSelectionDialog() }
+        addStoryboardTool("Inverse\nSelect") {
+            adapter.invertSelection()
+            toast("Selected ${adapter.selectedIds().size} slides")
+        }
+        addStoryboardTool("All\nVideos") { showAllVideos() }
+        val autoTagButton = toolButton("Auto tag", 78, 60) {
             autoTagEnabled = !autoTagEnabled
             toast(if (autoTagEnabled) "Auto tag enabled" else "Auto tag disabled")
         }
         autoTagButton.setOnLongClickListener { showAutoTagSettings(); true }
-        storyboardBar.addView(autoTagButton, LinearLayout.LayoutParams(0, dp(60), 1f))
-        storyboardBar.addView(toolButton("All\nView", 72, 60) { adapter.clearFilter(); adapter.notifyDataSetChanged() }, LinearLayout.LayoutParams(0, dp(60), 1f))
-        page.addView(storyboardBar, LinearLayout.LayoutParams(-1, dp(60)))
+        storyboardBar.addView(autoTagButton, LinearLayout.LayoutParams(dp(78), dp(60)))
+        addStoryboardTool("All\nView") { adapter.clearFilter(); adapter.notifyDataSetChanged() }
+        storyboardScroll.addView(storyboardBar, android.widget.HorizontalScrollView.LayoutParams(-2, -1))
+        page.addView(storyboardScroll, LinearLayout.LayoutParams(-1, dp(60)))
 
         grid = RecyclerView(this).apply {
             layoutManager = GridLayoutManager(this@MainActivity, storyboardColumns)
@@ -388,7 +411,7 @@ class MainActivity : ComponentActivity() {
                     toast("Enter a valid slide range")
                 } else {
                     adapter.selectRange(start - 1, end - 1)
-                    toast("Selected slides $start–$end")
+                    toast("Selected slides $start–$end (${adapter.selectedIds().size} total)")
                 }
             }.show()
     }
@@ -1129,10 +1152,30 @@ private class StoryboardAdapter(
                 }
                 alpha = 0.30f // Very translucent while retaining a visible pink marker.
             }
+            // Soft, continuous blinking: the marker stays translucent and text-free.
+            android.animation.ObjectAnimator.ofFloat(pinkBar, View.ALPHA, 0.08f, 0.48f).apply {
+                duration = 700L
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                start()
+            }
             holder.frame.addView(
                 pinkBar,
-                FrameLayout.LayoutParams((22f * density).toInt(), (10f * density).toInt(), Gravity.TOP or Gravity.START)
+                FrameLayout.LayoutParams((22f * density).toInt(), (20f * density).toInt(), Gravity.TOP or Gravity.START)
             )
+        }
+        // A clear border is rendered above the thumbnail so selection remains
+        // visible regardless of the image colors or tile background.
+        if (segment.id in selected) {
+            val selectionBorder = View(ctx).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(android.graphics.Color.TRANSPARENT)
+                    setStroke((3f * density).toInt().coerceAtLeast(2), 0xFFFFD54F.toInt())
+                }
+                isClickable = false
+                isFocusable = false
+            }
+            holder.frame.addView(selectionBorder, FrameLayout.LayoutParams(-1, -1))
         }
         holder.frame.setOnClickListener { handleTap(segment, position, visible) }
     }

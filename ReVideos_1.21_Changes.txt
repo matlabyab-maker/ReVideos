@@ -1,0 +1,10 @@
+ReVideos 1.21 — Pink storyboard marker blinking
+
+- Kept the text-free pink marker on the first slide of each source video.
+- Added a gentle repeating alpha pulse (0.08 to 0.48, reversing every 700 ms) so the translucent pink marker visibly blinks without becoming opaque.
+- Preserved the marker's existing size, position, color, and no-text behavior.
+- Updated app version to 1.21 (versionCode 21).
+
+Verification:
+- Source change and ZIP structure checked.
+- A real Android Gradle build and device animation test have not been run in this environment.
