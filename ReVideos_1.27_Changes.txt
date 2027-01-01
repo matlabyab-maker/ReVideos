@@ -1,0 +1,10 @@
+# ReVideos 1.27 — Changes
+
+- Fixed the Auto Tag XML-writing path to avoid reading the existing `XmlBox.xml` property, which can trigger MP4Parser's null Reader crash (`Reader.read(char[])`).
+- Replaces the old XML box with a fresh XML metadata box containing `com.revideos.autotag`.
+- Keeps writing the same tag to the standard MP4 Comment field.
+- Attaches long-press handling directly to thumbnail images as well as tile containers.
+- Long-pressing a selected slide deselects only that slide.
+- Version 1.27, versionCode 27.
+
+Build and real-device tests are still required.

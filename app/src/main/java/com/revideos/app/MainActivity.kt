@@ -1007,21 +1007,15 @@ class MainActivity : ComponentActivity() {
             val xmpProperty = "<rev:com.revideos.autotag xmlns:rev=\"https://revideos.app/ns/metadata/1.0/\">${
                 escapeXml(tag)
             }</rev:com.revideos.autotag>"
-            val xmlBox = userData.boxes.firstOrNull { it.type == "xml " } as? XmlBox
-                ?: XmlBox().also { userData.addBox(it) }
-            val existingXml = xmlBox.xml.orEmpty()
-            xmlBox.xml = if (existingXml.isBlank()) {
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rev:metadata xmlns:rev=\"https://revideos.app/ns/metadata/1.0/\">$xmpProperty</rev:metadata>"
-            } else if (existingXml.contains("</rev:metadata>")) {
-                existingXml.replace("</rev:metadata>", "$xmpProperty</rev:metadata>")
-            } else {
-                val closingTag = existingXml.lastIndexOf("</")
-                if (closingTag >= 0) {
-                    existingXml.substring(0, closingTag) + xmpProperty + existingXml.substring(closingTag)
-                } else {
-                    throw IllegalStateException("Existing MP4 XML metadata could not be safely extended")
-                }
+            // Replace any old XML box instead of reading XmlBox.xml. In MP4Parser
+            // 1.9.56, reading a lazily parsed XML value can dereference a null Reader
+            // and abort the export. Auto Tag is our owned property, so write a clean,
+            // deterministic XML metadata box without invoking that reader.
+            userData.boxes.removeAll { it.type == "xml " }
+            val xmlBox = XmlBox().apply {
+                xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rev:metadata xmlns:rev=\"https://revideos.app/ns/metadata/1.0/\">$xmpProperty</rev:metadata>"
             }
+            userData.addBox(xmlBox)
 
             var sizeAfter = moov.size
             var diff = sizeAfter - sizeBefore
@@ -1460,6 +1454,11 @@ private class StoryboardAdapter(
                 setBackgroundColor(0xFF20395F.toInt())
                 setImageBitmap(segment.thumbnail)
                 contentDescription = segment.videoName
+            }
+            image.isLongClickable = true
+            image.setOnLongClickListener {
+                handleRangeLongPress(segment)
+                true
             }
             holder.frame.addView(image, FrameLayout.LayoutParams(-1, -1))
         }

@@ -1,4 +1,4 @@
-# ReVideos 1.26
+# ReVideos 1.27
 
 Current update:
 - Auto Tag is stored only in MP4 metadata, not in the output filename. The same value is written to the standard Comment field and an XML metadata property named `com.revideos.autotag`.
@@ -59,3 +59,10 @@ Build and device verification are still required. This editing environment does 
 - The First badge background remains pink; only the blinking "First" text is yellow.
 - Long-pressing a selected storyboard slide now deselects only that slide, not the entire selected range or neighbouring selected slides.
 - Tapping Auto tag opens its settings dialog. The dialog has separate fields for manually added text and text used in automatic mode, plus an enable checkbox. Both user-provided text values are included in the generated metadata tag when non-empty.
+
+
+## Version 1.27 — export metadata and selection fixes
+- Avoids reading the MP4Parser XmlBox.xml property during Auto Tag writing. The old XML box is replaced with a new, deterministic XML metadata box to avoid the null Reader crash observed during export.
+- Long-press handling is attached directly to the thumbnail image as well as the tile, so the gesture reaches the selection handler when the image is the touch target.
+- Long-pressing a selected slide continues to deselect only that slide, preserving other selected slides.
+- Build and real-device export/selection tests remain required.
