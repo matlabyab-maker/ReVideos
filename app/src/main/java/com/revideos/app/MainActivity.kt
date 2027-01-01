@@ -9,6 +9,8 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -72,9 +74,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var adapter: StoryboardAdapter
     private val videos = mutableListOf<VideoEntry>()
     private val segments = mutableListOf<StorySegment>()
-    // Exactly two thumbnail workers; queued work is reprioritized as the viewport moves.
+    // Five thumbnail workers; queued work is reprioritized as the viewport moves.
     private val thumbExecutor = ThreadPoolExecutor(
-        2, 2, 0L, TimeUnit.MILLISECONDS, PriorityBlockingQueue<Runnable>()
+        5, 5, 0L, TimeUnit.MILLISECONDS, PriorityBlockingQueue<Runnable>()
     )
     private val metadataExecutor = Executors.newSingleThreadExecutor()
     private val thumbTasks = ConcurrentHashMap<Long, ThumbnailTask>()
@@ -92,6 +94,24 @@ class MainActivity : ComponentActivity() {
     private var playerVolume = 1f
     private var slidePlaybackArmed = false
     private var autoTagEnabled = false
+    private var repeatPointA: Long? = null
+    private var repeatPointB: Long? = null
+    private var repeatABEnabled = false
+    private val repeatHandler = Handler(Looper.getMainLooper())
+    private val repeatTicker = object : Runnable {
+        override fun run() {
+            val p = player
+            val a = repeatPointA
+            val b = repeatPointB
+            if (repeatABEnabled && p != null && p.isPlaying && a != null && b != null && b > a) {
+                if (p.currentPosition >= b) p.seekTo(a)
+            }
+            if (repeatABEnabled) repeatHandler.postDelayed(this, 80L)
+        }
+    }
+    private var pendingCoverBitmap: Bitmap? = null
+    private val undoHistory = ArrayDeque<List<StorySegment>>()
+    private val redoHistory = ArrayDeque<List<StorySegment>>()
     private var autoTagCustomText = ""
     private var autoTagAutomaticText = ""
     private var pendingAutoTagValue: String? = null
@@ -101,6 +121,23 @@ class MainActivity : ComponentActivity() {
 
     private val createExportFile = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         if (uri != null) startStreamCopyExport(uri)
+    }
+    private val createCoverFile = registerForActivityResult(ActivityResultContracts.CreateDocument("image/jpeg")) { uri ->
+        val bitmap = pendingCoverBitmap
+        pendingCoverBitmap = null
+        if (uri != null && bitmap != null) {
+            metadataExecutor.execute {
+                val saved = try {
+                    contentResolver.openOutputStream(uri)?.use { output ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
+                    } ?: false
+                } catch (_: Exception) { false }
+                runOnUiThread {
+                    if (saved) toast("Cover frame saved") else toast("Could not save cover frame")
+                    bitmap.recycle()
+                }
+            }
+        } else bitmap?.recycle()
     }
 
     private val pickVideos = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -181,6 +218,7 @@ class MainActivity : ComponentActivity() {
 
     private fun createInitialStoryboard() {
         if (videos.isEmpty()) return
+        undoHistory.clear(); redoHistory.clear()
         cancelThumbnailTasks()
         segments.clear()
         val valid = videos.indices.filter { videos[it].durationMs > 0L }
@@ -216,7 +254,7 @@ class MainActivity : ComponentActivity() {
         topBar.addView(toolButton("On Video\nText", 76, 72) { comingSoon("Text on video") })
         topBar.addView(toolButton("Make By\nNoise\nBlur • Sharpen", 76, 72) { comingSoon("Image effects") })
         topBar.addView(toolButton("Edit\nColor\nLight", 76, 72) { comingSoon("Color and light") })
-        topBar.addView(toolButton("ReDo\nUnDo", 76, 72) { comingSoon("Undo / Redo") })
+        topBar.addView(toolButton("ReDo\nUnDo", 76, 72) { showUndoRedoMenu() })
         topBar.addView(toolButton("Tracks\nVideos\nVoices\nSubtitles", 76, 72) { comingSoon("Tracks") })
         topBar.addView(toolButton("Crop\nResize\nRatio", 76, 72) { comingSoon("Crop / Resize / Ratio") })
         topBar.addView(toolButton("Merge\nJoin", 76, 72) { comingSoon("Merge / Join") })
@@ -228,9 +266,9 @@ class MainActivity : ComponentActivity() {
         val leftColA = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val leftColB = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         leftColA.addView(toolButton("REST", 58, 54) { player?.seekTo(0) })
-        leftColA.addView(toolButton("Repeat\nA To B", 58, 54) { comingSoon("Repeat A to B") })
+        leftColA.addView(toolButton("Repeat\nA To B", 58, 54) { showRepeatABDialog() })
         leftColA.addView(toolButton("Next\nVideo", 58, 54) { if (videos.isNotEmpty()) playVideo(((activeVideoIndex + 1).coerceAtLeast(0)) % videos.size, 0L) })
-        leftColA.addView(toolButton("Cover\nFrame", 58, 54) { comingSoon("Cover Frame") })
+        leftColA.addView(toolButton("Cover\nFrame", 58, 54) { captureCoverFrame() })
         leftColB.addView(toolButton("Forward\nPlay", 58, 54) { player?.seekTo((player?.currentPosition ?: 0L) + 5000L) })
         leftColB.addView(toolButton("Back\nPlay", 58, 54) { player?.seekTo(((player?.currentPosition ?: 0L) - 5000L).coerceAtLeast(0L)) })
         leftColB.addView(toolButton("Next\nSlide", 58, 54) { adapter.moveSelectionCursor(1) })
@@ -409,6 +447,109 @@ class MainActivity : ComponentActivity() {
         }
 
 
+    private fun clearRepeatABState() {
+        repeatABEnabled = false
+        repeatHandler.removeCallbacks(repeatTicker)
+        repeatPointA = null
+        repeatPointB = null
+    }
+
+    private fun showRepeatABDialog() {
+        if (player == null || videos.isEmpty()) { toast("Import and play a video first"); return }
+        val current = player?.currentPosition ?: 0L
+        val status = "A: ${repeatPointA?.let { formatTime(it) } ?: "not set"}    B: ${repeatPointB?.let { formatTime(it) } ?: "not set"}"
+        val items = arrayOf(
+            "Set point A to current position (${formatTime(current)})",
+            "Set point B to current position (${formatTime(current)})",
+            if (repeatABEnabled) "Disable A–B repeat" else "Enable A–B repeat",
+            "Clear A and B"
+        )
+        android.app.AlertDialog.Builder(this).setTitle("Repeat A to B")
+            .setMessage(status)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> { repeatPointA = current; toast("Point A set to ${formatTime(current)}") }
+                    1 -> { repeatPointB = current; toast("Point B set to ${formatTime(current)}") }
+                    2 -> {
+                        val a = repeatPointA; val b = repeatPointB
+                        if (a == null || b == null || b <= a) toast("Set A and then set B after A")
+                        else {
+                            repeatABEnabled = !repeatABEnabled
+                            repeatHandler.removeCallbacks(repeatTicker)
+                            if (repeatABEnabled) repeatHandler.post(repeatTicker)
+                            toast(if (repeatABEnabled) "A–B repeat enabled" else "A–B repeat disabled")
+                        }
+                    }
+                    3 -> {
+                        repeatABEnabled = false
+                        repeatHandler.removeCallbacks(repeatTicker)
+                        repeatPointA = null; repeatPointB = null
+                        toast("A–B points cleared")
+                    }
+                }
+            }.setNegativeButton("Close", null).show()
+    }
+
+    private fun captureCoverFrame() {
+        val index = activeVideoIndex
+        val video = videos.getOrNull(index)
+        val position = player?.currentPosition
+        if (video == null || position == null) { toast("Play a video first"); return }
+        metadataExecutor.execute {
+            val retriever = MediaMetadataRetriever()
+            val bitmap = try {
+                retriever.setDataSource(this, video.uri)
+                retriever.getFrameAtTime(position * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } catch (_: Exception) { null } finally { try { retriever.release() } catch (_: Exception) { } }
+            runOnUiThread {
+                if (bitmap == null) toast("Could not capture this frame")
+                else {
+                    pendingCoverBitmap = bitmap
+                    val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+                    createCoverFile.launch("ReVideos_Cover_$stamp.jpg")
+                }
+            }
+        }
+    }
+
+    private fun recordUndoState() {
+        undoHistory.addLast(segments.map { it.copy() })
+        while (undoHistory.size > 50) undoHistory.removeFirst()
+        redoHistory.clear()
+    }
+
+    private fun restoreStoryboardState(state: List<StorySegment>) {
+        cancelThumbnailTasks()
+        segments.clear()
+        segments.addAll(state.map { it.copy() })
+        adapter.clearSelection()
+        adapter.clearFilter()
+        adapter.notifyDataSetChanged()
+        updateEmptyState()
+        grid.post { scheduleMissingThumbnails() }
+    }
+
+    private fun undoStoryboardEdit() {
+        if (undoHistory.isEmpty()) { toast("Nothing to undo"); return }
+        redoHistory.addLast(segments.map { it.copy() })
+        restoreStoryboardState(undoHistory.removeLast())
+        toast("Undo completed")
+    }
+
+    private fun redoStoryboardEdit() {
+        if (redoHistory.isEmpty()) { toast("Nothing to redo"); return }
+        undoHistory.addLast(segments.map { it.copy() })
+        restoreStoryboardState(redoHistory.removeLast())
+        toast("Redo completed")
+    }
+
+    private fun showUndoRedoMenu() {
+        android.app.AlertDialog.Builder(this).setTitle("Undo / Redo")
+            .setItems(arrayOf("Undo last storyboard change", "Redo last storyboard change")) { _, which ->
+                if (which == 0) undoStoryboardEdit() else redoStoryboardEdit()
+            }.show()
+    }
+
     private fun showColumnsMenu() {
         val options = (1..15).map { it.toString() }.toTypedArray()
         android.app.AlertDialog.Builder(this).setTitle("Storyboard columns")
@@ -454,6 +595,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun createSegments(count: Int?, intervalMs: Long?) {
+        recordUndoState()
         cancelThumbnailTasks()
         segments.clear()
         videos.forEachIndexed { videoIndex, video ->
@@ -611,6 +753,7 @@ class MainActivity : ComponentActivity() {
         if (!slidePlaybackArmed || segment.videoIndex < 0) return
         val video = videos.getOrNull(segment.videoIndex) ?: return
         val previousVideoIndex = activeVideoIndex
+        if (previousVideoIndex != segment.videoIndex) clearRepeatABState()
         val p = player ?: ExoPlayer.Builder(this).build().also {
             player = it
             playerView.player = it
@@ -629,6 +772,7 @@ class MainActivity : ComponentActivity() {
 
     private fun playVideo(index: Int, startMs: Long) {
         val video = videos.getOrNull(index) ?: return
+        if (activeVideoIndex != index) clearRepeatABState()
         activeVideoIndex = index
         val p = player ?: ExoPlayer.Builder(this).build().also {
             player = it
@@ -643,7 +787,11 @@ class MainActivity : ComponentActivity() {
     private fun showSegmentOrderMenu() {
         val options = arrayOf("Move selected pieces up", "Move selected pieces down", "Split selected pieces at midpoint")
         android.app.AlertDialog.Builder(this).setItems(options) { _, which ->
-            when (which) { 0 -> adapter.moveSelected(-1); 1 -> adapter.moveSelected(1); 2 -> splitSelectedAtMidpoint() }
+            when (which) {
+                0 -> { recordUndoState(); adapter.moveSelected(-1); toast("Moved selected pieces up") }
+                1 -> { recordUndoState(); adapter.moveSelected(1); toast("Moved selected pieces down") }
+                2 -> splitSelectedAtMidpoint()
+            }
         }.show()
     }
 
@@ -651,6 +799,8 @@ class MainActivity : ComponentActivity() {
         val selected = adapter.selectedIds()
         if (selected.isEmpty()) { toast("Select one or more storyboard pieces first"); return }
         val targets = segments.filter { it.videoIndex >= 0 && it.id in selected }
+        if (targets.isEmpty()) return
+        recordUndoState()
         targets.forEach { old ->
             val middle = old.startMs + (old.endMs - old.startMs) / 2
             if (middle > old.startMs && middle < old.endMs) {
@@ -667,6 +817,7 @@ class MainActivity : ComponentActivity() {
     private fun deleteSelectedSegments() {
         val ids = adapter.selectedIds()
         if (ids.isEmpty()) { toast("Select storyboard pieces first"); return }
+        recordUndoState()
         segments.removeAll { it.id in ids && it.videoIndex >= 0 }
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.notifyDataSetChanged(); updateEmptyState()
@@ -675,6 +826,7 @@ class MainActivity : ComponentActivity() {
     private fun keepSelectedSegments() {
         val ids = adapter.selectedIds()
         if (ids.isEmpty()) { toast("Select the pieces you want to keep first"); return }
+        recordUndoState()
         segments.removeAll { it.id !in ids && it.videoIndex >= 0 }
         restoreNormalStoryboardSlots()
         adapter.clearSelection(); adapter.notifyDataSetChanged(); updateEmptyState()
@@ -1243,6 +1395,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() { super.onStop(); player?.pause() }
     override fun onDestroy() {
+        clearRepeatABState()
+        pendingCoverBitmap?.recycle(); pendingCoverBitmap = null
         cancelThumbnailTasks(); thumbExecutor.shutdownNow(); metadataExecutor.shutdownNow()
         playerView.player = null; player?.release(); player = null
         exportExecutor.shutdown()

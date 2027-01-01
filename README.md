@@ -1,4 +1,4 @@
-# ReVideos 1.27
+# ReVideos 1.28
 
 Current update:
 - Auto Tag is stored only in MP4 metadata, not in the output filename. The same value is written to the standard Comment field and an XML metadata property named `com.revideos.autotag`.
@@ -66,3 +66,12 @@ Build and device verification are still required. This editing environment does 
 - Long-press handling is attached directly to the thumbnail image as well as the tile, so the gesture reaches the selection handler when the image is the touch target.
 - Long-pressing a selected slide continues to deselect only that slide, preserving other selected slides.
 - Build and real-device export/selection tests remain required.
+
+
+## Version 1.28 — first editing controls enabled
+- Repeat A–B is functional: set playback points A and B, enable/disable looping, or clear the points. The loop is reset when playback switches to another source video.
+- Cover Frame captures the current playback frame and saves it as a JPEG through Android's document picker.
+- Undo/Redo now restores storyboard structure for split-by-time/count, midpoint split, delete, keep-selected, and moving selected pieces up/down. The history is limited to 50 steps and is reset when a newly imported storyboard is generated.
+- Storyboard thumbnail workers increased from two to five.
+- Other editing controls that require actual video rendering (text, effects, color/light, crop/resize/ratio, tracks, merge/join, and photo search) remain pending; they are not marked as implemented.
+- Build and device verification are still required.

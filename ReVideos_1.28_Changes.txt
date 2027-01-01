@@ -1,0 +1,11 @@
+ReVideos 1.28
+
+Implemented in source:
+- Functional A-B playback repeat controls.
+- Capture current playback frame and save as JPEG.
+- Undo/Redo for storyboard structural edits (split, delete, keep selected, move selected).
+- Five thumbnail workers.
+
+Still pending: text overlay, image effects, color/light, tracks, crop/resize/ratio, merge/join, and photo search.
+
+Build and device verification have not been performed.
