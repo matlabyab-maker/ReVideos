@@ -1,4 +1,4 @@
-# ReVideos 1.28
+# ReVideos 1.29
 
 Current update:
 - Auto Tag is stored only in MP4 metadata, not in the output filename. The same value is written to the standard Comment field and an XML metadata property named `com.revideos.autotag`.
@@ -75,3 +75,10 @@ Build and device verification are still required. This editing environment does 
 - Storyboard thumbnail workers increased from two to five.
 - Other editing controls that require actual video rendering (text, effects, color/light, crop/resize/ratio, tracks, merge/join, and photo search) remain pending; they are not marked as implemented.
 - Build and device verification are still required.
+
+
+## Version 1.29 — storyboard tap selection
+- Ordinary taps are now handled directly by the full-tile thumbnail ImageView, fixing taps that were consumed before reaching the parent tile.
+- Tap toggles selection for that slide and retains the existing segment playback action.
+- Long-press range selection and single-slide deselection on a selected tile remain supported.
+- Gradle build and on-device touch testing are still required.

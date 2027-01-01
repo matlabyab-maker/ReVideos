@@ -1,0 +1,11 @@
+# ReVideos 1.29 — Changes
+
+## Storyboard selection fix
+- The thumbnail ImageView now handles ordinary taps explicitly.
+- Tapping a slide toggles only that slide's selection and keeps the existing playback behavior.
+- Long-press range selection is retained.
+- Long-pressing an already selected slide deselects only that slide.
+
+## Verification
+- Source-level checks completed.
+- Gradle build and on-device touch verification were not available in this environment.

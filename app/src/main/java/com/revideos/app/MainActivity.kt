@@ -1609,7 +1609,12 @@ private class StoryboardAdapter(
                 setImageBitmap(segment.thumbnail)
                 contentDescription = segment.videoName
             }
+            // The thumbnail occupies the complete tile and receives touch events
+            // before the parent FrameLayout. Handle ordinary taps here explicitly;
+            // otherwise a tap on the image may never reach the tile's click listener.
+            image.isClickable = true
             image.isLongClickable = true
+            image.setOnClickListener { handleTap(segment) }
             image.setOnLongClickListener {
                 handleRangeLongPress(segment)
                 true
@@ -1641,6 +1646,8 @@ private class StoryboardAdapter(
                 start()
             }
             marker.addView(firstLabel, LinearLayout.LayoutParams(-1, -1))
+            marker.isClickable = false
+            marker.isFocusable = false
             holder.frame.addView(
                 marker,
                 FrameLayout.LayoutParams((34f * density).toInt(), (10f * density).toInt(), Gravity.TOP or Gravity.START)
