@@ -1,0 +1,6 @@
+ReVideos 1.30 — 2027-01-01
+
+- Added group deselection by long-pressing the first selected slide and then the last selected slide.
+- Long-pressing the same endpoint twice deselects only that slide.
+- Existing single selection and range selection behavior retained.
+- Build and on-device gesture test have not been run in this environment.

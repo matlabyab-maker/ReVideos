@@ -1567,6 +1567,8 @@ private class StoryboardAdapter(
     private var lastGroupIds = linkedSetOf<Long>()
     private var lastGroupStart = -1
     private var lastGroupEnd = -1
+    // First endpoint for the two-long-press group deselection gesture.
+    private var pendingDeselectAnchorId: Long? = null
     class SegmentHolder(val frame: FrameLayout) : RecyclerView.ViewHolder(frame) {
         var pinkAnimator: android.animation.ObjectAnimator? = null
     }
@@ -1678,6 +1680,7 @@ private class StoryboardAdapter(
         lastGroupIds.clear()
         lastGroupStart = -1
         lastGroupEnd = -1
+        pendingDeselectAnchorId = null
     }
 
     private fun handleTap(segment: StorySegment) {
@@ -1716,14 +1719,32 @@ private class StoryboardAdapter(
             return
         }
 
-        // Long-pressing a selected slide deselects only that exact slide.
-        // Neighbouring slides and the rest of a previously selected range stay selected.
+        // Deselect a selected group by long-pressing its first endpoint and
+        // then its last endpoint. A second long-press on the same tile keeps
+        // the familiar single-item deselection behavior.
         if (target.id in selected) {
-            selected.remove(target.id)
-            resetLastGroup()
+            val pendingId = pendingDeselectAnchorId
+            if (pendingId == null) {
+                pendingDeselectAnchorId = target.id
+                notifyDataSetChanged()
+                return
+            }
+            val anchorIndex = visible.indexOfFirst { it.id == pendingId }
+            if (anchorIndex >= 0) {
+                val from = minOf(anchorIndex, targetIndex)
+                val to = maxOf(anchorIndex, targetIndex)
+                for (i in from..to) selected.remove(visible[i].id)
+                resetLastGroup()
+                notifyDataSetChanged()
+                return
+            }
+            pendingDeselectAnchorId = target.id
             notifyDataSetChanged()
             return
         }
+        // Touching an unselected endpoint cancels a pending deselection and
+        // continues with the normal range-selection gesture below.
+        pendingDeselectAnchorId = null
 
         // A new unselected endpoint extends from the most recently selected
         // group anchor. Earlier, separate groups remain selected.
